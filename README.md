@@ -124,7 +124,7 @@ Expected real-browser captures in `docs/screenshots/`:
 ### Clone & Install
 
 ```bash
-git clone https://github.com/<your-username>/flight-debrief-ai.git
+git clone https://github.com/techievarunai-dev/flight-debrief-ai.git
 cd flight-debrief-ai
 npm install
 ```

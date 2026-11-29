@@ -18,7 +18,7 @@ Thank you for your interest in contributing to **Flight Debrief AI**.
 ### Setup & Verification
 
 ```bash
-git clone https://github.com/<your-username>/flight-debrief-ai.git
+git clone https://github.com/techievarunai-dev/flight-debrief-ai.git
 cd flight-debrief-ai
 npm install
 npm run dev
