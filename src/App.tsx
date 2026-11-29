@@ -43,6 +43,7 @@ const MAIN_NAV_ITEMS: {
 const AppShell: React.FC = () => {
   const {
     loading,
+    backendStatus,
     settings,
     students,
     instructors,
@@ -362,7 +363,12 @@ const AppShell: React.FC = () => {
               <strong className="text-slate-700">Flight Debrief AI</strong> — Turn every flight into a better next flight. {SAFETY_DISCLAIMER}
             </p>
             <span className="text-[11px] text-slate-400 shrink-0">
-              100% Local IndexedDB · Prototype Role Simulation
+              {backendStatus.connected
+                ? backendStatus.mode === 'supabase'
+                  ? 'Shared Supabase DB'
+                  : 'Local Shared API'
+                : 'Browser IndexedDB Fallback'}{' '}
+              · {backendStatus.aiConfigured ? `AI: ${backendStatus.aiModel}` : 'Rule Fallback'} · Prototype Role Simulation
             </span>
           </div>
         </footer>

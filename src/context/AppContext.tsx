@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  buildRuleBasedRecommendations,
+  computeApprovedFingerprint,
+} from '../engine/fallbackRecommendations';
+import { apiClient } from '../services/apiClient';
+import {
   clearAllDebriefsInDB,
   importSnapshotToDB,
   initializeAndLoadDatabase,
@@ -12,6 +17,7 @@ import {
   validateImportedSnapshot,
 } from '../storage/db';
 import {
+  AIRecommendationResult,
   AppDatabaseSnapshot,
   AppSettings,
   FlightDebrief,
@@ -31,12 +37,27 @@ export interface ToastMessage {
   description?: string;
 }
 
+export interface BackendConnectionStatus {
+  checked: boolean;
+  connected: boolean;
+  mode: 'supabase' | 'local-file' | 'indexeddb-fallback';
+  aiConfigured: boolean;
+  aiProvider: string;
+  aiModel: string;
+  error?: string;
+}
+
 interface AppContextValue {
   loading: boolean;
+  backendStatus: BackendConnectionStatus;
   students: StudentProfile[];
   instructors: InstructorProfile[];
   debriefs: FlightDebrief[];
   studyProgress: Record<string, StudentStudyProgress>;
+  aiRecommendations: Record<string, AIRecommendationResult>;
+  activeStudentAiRecommendation: AIRecommendationResult;
+  aiLoading: boolean;
+  aiError: string | null;
   settings: AppSettings;
   activeStudent: StudentProfile;
   activeInstructor: InstructorProfile;
@@ -48,7 +69,10 @@ interface AppContextValue {
   selectedDebriefId: string | null;
   selectedStudyTopicId: string | null;
   toasts: ToastMessage[];
-  navigateTo: (section: NavSection, options?: { debriefId?: string | null; studyTopicId?: string | null }) => void;
+  navigateTo: (
+    section: NavSection,
+    options?: { debriefId?: string | null; studyTopicId?: string | null }
+  ) => void;
   setSelectedDebriefId: (id: string | null) => void;
   setSelectedStudyTopicId: (id: string | null) => void;
   setRole: (role: UserRole) => void;
@@ -63,6 +87,11 @@ interface AppContextValue {
   toggleChecklistItem: (itemId: string) => Promise<void>;
   addChecklistItem: (text: string, category?: LearningCategory) => Promise<void>;
   removeChecklistItem: (itemId: string) => Promise<void>;
+  generateAiRecommendations: (options?: {
+    force?: boolean;
+    focusQuestion?: string;
+  }) => Promise<AIRecommendationResult | null>;
+  refreshSharedState: () => Promise<void>;
   resetDemoData: () => Promise<void>;
   clearAllDebriefs: () => Promise<void>;
   exportJsonData: () => void;
@@ -83,10 +112,23 @@ function sortDebriefsDesc(list: FlightDebrief[]): FlightDebrief[] {
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [loading, setLoading] = useState(true);
+  const [backendStatus, setBackendStatus] = useState<BackendConnectionStatus>({
+    checked: false,
+    connected: false,
+    mode: 'indexeddb-fallback',
+    aiConfigured: false,
+    aiProvider: 'local-rule-engine',
+    aiModel: 'rule-engine-v1',
+  });
   const [students, setStudents] = useState<StudentProfile[]>([]);
   const [instructors, setInstructors] = useState<InstructorProfile[]>([]);
   const [debriefs, setDebriefs] = useState<FlightDebrief[]>([]);
   const [studyProgress, setStudyProgress] = useState<Record<string, StudentStudyProgress>>({});
+  const [aiRecommendations, setAiRecommendations] = useState<
+    Record<string, AIRecommendationResult>
+  >({});
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>({
     activeRole: 'STUDENT',
     activeStudentId: 'stu-1',
@@ -113,22 +155,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 4500);
   }, []);
 
+  const hydrateFromBackend = useCallback(
+    async (localSettings: AppSettings) => {
+      try {
+        const [health, remoteState] = await Promise.all([
+          apiClient.fetchHealth(),
+          apiClient.fetchSharedState(),
+        ]);
+
+        if (!health.ok) {
+          throw new Error(health.database.error || 'Shared database is currently unavailable.');
+        }
+
+        const sorted = sortDebriefsDesc(remoteState.debriefs);
+        setStudents(remoteState.students);
+        setInstructors(remoteState.instructors);
+        setDebriefs(sorted);
+        setStudyProgress(remoteState.studyProgress);
+        setAiRecommendations(remoteState.aiRecommendations ?? {});
+        setBackendStatus({
+          checked: true,
+          connected: true,
+          mode: remoteState.mode,
+          aiConfigured: health.ai.configured,
+          aiProvider: health.ai.provider,
+          aiModel: health.ai.model,
+        });
+
+        // Mirror shared snapshot into local IndexedDB cache for offline resilience
+        await importSnapshotToDB({
+          schemaVersion: 1,
+          exportedAt: new Date().toISOString(),
+          students: remoteState.students,
+          instructors: remoteState.instructors,
+          debriefs: sorted,
+          studyProgress: remoteState.studyProgress,
+          settings: localSettings,
+        });
+        return true;
+      } catch (err) {
+        setBackendStatus({
+          checked: true,
+          connected: false,
+          mode: 'indexeddb-fallback',
+          aiConfigured: false,
+          aiProvider: 'local-rule-engine',
+          aiModel: 'rule-engine-v1',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Shared backend API unreachable — using local IndexedDB fallback.',
+        });
+        return false;
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const snap = await initializeAndLoadDatabase();
+      const localSnap = await initializeAndLoadDatabase();
       if (cancelled) return;
-      setStudents(snap.students);
-      setInstructors(snap.instructors);
-      setDebriefs(sortDebriefsDesc(snap.debriefs));
-      setStudyProgress(snap.studyProgress);
-      setSettings(snap.settings);
-      setLoading(false);
+      setStudents(localSnap.students);
+      setInstructors(localSnap.instructors);
+      setDebriefs(sortDebriefsDesc(localSnap.debriefs));
+      setStudyProgress(localSnap.studyProgress);
+      setSettings(localSnap.settings);
+      settingsRef.current = localSnap.settings;
+
+      await hydrateFromBackend(localSnap.settings);
+      if (!cancelled) {
+        setLoading(false);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hydrateFromBackend]);
 
   const navigateTo = useCallback(
     (
@@ -150,19 +254,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const settingsRef = React.useRef(settings);
-  React.useEffect(() => {
+  useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
 
-  const updateSettings = useCallback(
-    async (partial: Partial<AppSettings>) => {
-      const next = { ...settingsRef.current, ...partial };
-      settingsRef.current = next;
-      setSettings(next);
-      await persistSettings(next);
-    },
-    []
-  );
+  const updateSettings = useCallback(async (partial: Partial<AppSettings>) => {
+    const next = { ...settingsRef.current, ...partial };
+    settingsRef.current = next;
+    setSettings(next);
+    await persistSettings(next);
+  }, []);
 
   const setRole = useCallback(
     (role: UserRole) => {
@@ -195,6 +296,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         preferredLanguage: student?.preferredLanguage ?? settings.preferredLanguage,
       });
       setSelectedDebriefId(null);
+      setAiError(null);
     },
     [settings.preferredLanguage, students, updateSettings]
   );
@@ -207,19 +309,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [updateSettings]
   );
 
-  const saveDebriefRecord = useCallback(async (debrief: FlightDebrief) => {
-    await persistDebrief(debrief);
-    setDebriefs((prev) => {
-      const filtered = prev.filter((d) => d.id !== debrief.id);
-      return sortDebriefsDesc([debrief, ...filtered]);
-    });
-  }, []);
+  const refreshSharedState = useCallback(async () => {
+    const ok = await hydrateFromBackend(settingsRef.current);
+    if (!ok) {
+      pushToast({
+        type: 'info',
+        title: 'Using local IndexedDB cache',
+        description: 'Shared backend is unavailable; local records remain intact.',
+      });
+    }
+  }, [hydrateFromBackend, pushToast]);
 
-  const deleteDebriefRecord = useCallback(async (id: string) => {
-    await removeDebrief(id);
-    setDebriefs((prev) => prev.filter((d) => d.id !== id));
-    setSelectedDebriefId((curr) => (curr === id ? null : curr));
-  }, []);
+  const saveDebriefRecord = useCallback(
+    async (debrief: FlightDebrief) => {
+      await persistDebrief(debrief);
+      setDebriefs((prev) => {
+        const filtered = prev.filter((d) => d.id !== debrief.id);
+        return sortDebriefsDesc([debrief, ...filtered]);
+      });
+
+      try {
+        await apiClient.saveDebrief(debrief);
+      } catch {
+        if (backendStatus.connected) {
+          pushToast({
+            type: 'info',
+            title: 'Saved locally (offline sync pending)',
+            description: 'Shared database could not be reached; record was saved to browser storage.',
+          });
+        }
+      }
+    },
+    [backendStatus.connected, pushToast]
+  );
+
+  const deleteDebriefRecord = useCallback(
+    async (id: string) => {
+      await removeDebrief(id);
+      setDebriefs((prev) => prev.filter((d) => d.id !== id));
+      setSelectedDebriefId((curr) => (curr === id ? null : curr));
+
+      try {
+        await apiClient.deleteDraftDebrief(id);
+      } catch {
+        if (backendStatus.connected) {
+          pushToast({
+            type: 'info',
+            title: 'Removed locally',
+            description: 'Shared database could not be reached to sync draft removal.',
+          });
+        }
+      }
+    },
+    [backendStatus.connected, pushToast]
+  );
 
   const assignInstructorToStudent = useCallback(
     async (studentId: string, instructorId: string) => {
@@ -228,6 +371,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updated = { ...target, assignedInstructorId: instructorId };
       await persistStudent(updated);
       setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+
+      try {
+        await apiClient.reassignInstructor(studentId, instructorId);
+      } catch {
+        // Fallback already persisted locally
+      }
+
       pushToast({
         type: 'success',
         title: 'Instructor assignment updated',
@@ -250,8 +400,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const activeStudentDebriefs = useMemo(
-    () =>
-      activeStudent ? debriefs.filter((d) => d.studentId === activeStudent.id) : [],
+    () => (activeStudent ? debriefs.filter((d) => d.studentId === activeStudent.id) : []),
     [activeStudent, debriefs]
   );
 
@@ -267,6 +416,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   }, [activeStudent?.id, studyProgress]);
 
+  const activeStudentAiRecommendation = useMemo<AIRecommendationResult>(() => {
+    const sid = activeStudent?.id ?? 'stu-1';
+    const cached = aiRecommendations[sid];
+    if (cached) return cached;
+
+    const approved = activeStudentDebriefs.filter((d) => d.status === 'APPROVED');
+    return buildRuleBasedRecommendations({
+      studentId: sid,
+      approvedDebriefs: approved,
+      reviewedTopicIds: activeStudentProgress.reviewedTopicIds,
+      statusReason: backendStatus.connected
+        ? 'Showing cached local rule preview — click "Generate AI Recommendations" to run the server AI analysis.'
+        : 'Shared AI backend unavailable — showing local rule-based recommendations.',
+    });
+  }, [
+    activeStudent?.id,
+    activeStudentDebriefs,
+    activeStudentProgress.reviewedTopicIds,
+    aiRecommendations,
+    backendStatus.connected,
+  ]);
+
+  const generateAiRecommendations = useCallback(
+    async (options?: { force?: boolean; focusQuestion?: string }) => {
+      const sid = activeStudent?.id;
+      if (!sid) return null;
+
+      setAiLoading(true);
+      setAiError(null);
+
+      try {
+        const { recommendation } = await apiClient.generateRecommendation({
+          studentId: sid,
+          force: options?.force ?? true,
+          focusQuestion: options?.focusQuestion,
+        });
+        setAiRecommendations((prev) => ({ ...prev, [sid]: recommendation }));
+        pushToast({
+          type: recommendation.source === 'gemini' ? 'success' : 'info',
+          title:
+            recommendation.source === 'gemini'
+              ? 'AI recommendations generated'
+              : 'Rule-based fallback generated',
+          description:
+            recommendation.guardrail_notice
+              ? 'Educational safety guardrail triggered.'
+              : recommendation.source === 'gemini'
+                ? `Analyzed ${recommendation.supporting_debrief_ids.length} approved debrief(s) with ${recommendation.model}.`
+                : recommendation.status_reason,
+        });
+        return recommendation;
+      } catch (err) {
+        const approved = activeStudentDebriefs.filter((d) => d.status === 'APPROVED');
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach AI recommendation endpoint.';
+        setAiError(msg);
+        const fallback = buildRuleBasedRecommendations({
+          studentId: sid,
+          approvedDebriefs: approved,
+          reviewedTopicIds: activeStudentProgress.reviewedTopicIds,
+          fingerprint: computeApprovedFingerprint(approved),
+          statusReason: `Backend AI request failed (${msg}); using local rule-based recommendations.`,
+        });
+        setAiRecommendations((prev) => ({ ...prev, [sid]: fallback }));
+        return fallback;
+      } finally {
+        setAiLoading(false);
+      }
+    },
+    [
+      activeStudent?.id,
+      activeStudentDebriefs,
+      activeStudentProgress.reviewedTopicIds,
+      pushToast,
+    ]
+  );
+
   const updateProgress = useCallback(
     async (updater: (curr: StudentStudyProgress) => StudentStudyProgress) => {
       const sid = activeStudent?.id;
@@ -280,6 +508,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updated = updater(current);
       await persistStudyProgress(updated);
       setStudyProgress((prev) => ({ ...prev, [sid]: updated }));
+      try {
+        await apiClient.saveStudyProgress(updated);
+      } catch {
+        // Offline local persistence preserved
+      }
     },
     [activeStudent?.id, studyProgress]
   );
@@ -361,8 +594,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setInstructors(snap.instructors);
     setDebriefs(sortDebriefsDesc(snap.debriefs));
     setStudyProgress(snap.studyProgress);
+    setAiRecommendations({});
     setSettings(snap.settings);
+    settingsRef.current = snap.settings;
     setSelectedDebriefId(null);
+
+    try {
+      const remote = await apiClient.resetDemoData();
+      setStudents(remote.students);
+      setInstructors(remote.instructors);
+      setDebriefs(sortDebriefsDesc(remote.debriefs));
+      setStudyProgress(remote.studyProgress);
+      setAiRecommendations(remote.aiRecommendations ?? {});
+    } catch {
+      // Local reset already applied
+    }
+
     pushToast({
       type: 'success',
       title: 'Demo data restored',
@@ -373,7 +620,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const clearAllDebriefs = useCallback(async () => {
     await clearAllDebriefsInDB();
     setDebriefs([]);
+    setAiRecommendations({});
     setSelectedDebriefId(null);
+    try {
+      await apiClient.clearAllDebriefs();
+    } catch {
+      // Local clear already applied
+    }
     pushToast({
       type: 'info',
       title: 'All debriefs cleared',
@@ -445,12 +698,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setInstructors(imported.instructors);
       setDebriefs(sortDebriefsDesc(imported.debriefs));
       setStudyProgress(imported.studyProgress);
+      setAiRecommendations({});
       setSettings(sanitizedSettings);
       setSelectedDebriefId(null);
+
+      try {
+        await apiClient.importSnapshot(validation.snapshot);
+      } catch {
+        // Local import already saved
+      }
+
       pushToast({
         type: 'success',
         title: 'Backup imported successfully',
-        description: `Loaded ${imported.debriefs.length} debrief record(s) into local IndexedDB storage.`,
+        description: `Loaded ${imported.debriefs.length} debrief record(s).`,
       });
       return { ok: true };
     },
@@ -472,10 +733,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const value: AppContextValue = {
     loading,
+    backendStatus,
     students,
     instructors,
     debriefs,
     studyProgress,
+    aiRecommendations,
+    activeStudentAiRecommendation,
+    aiLoading,
+    aiError,
     settings,
     activeStudent,
     activeInstructor,
@@ -502,6 +768,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toggleChecklistItem,
     addChecklistItem,
     removeChecklistItem,
+    generateAiRecommendations,
+    refreshSharedState,
     resetDemoData,
     clearAllDebriefs,
     exportJsonData,

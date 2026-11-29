@@ -1,140 +1,120 @@
 # Flight Debrief AI — Architecture Documentation
 
-This document describes the actual implemented architecture of **Flight Debrief AI** as verified in the repository source code.
+This document describes the implemented full-stack architecture of **Flight Debrief AI** as verified in the repository source code.
 
 ## System Overview
 
-Flight Debrief AI is a **100% client-side Single-Page Application (SPA)** built with React 18, TypeScript, Vite, and Tailwind CSS. There is no separate backend API server or external database; all conversation processing, learning analytics, and persistence run locally inside the user's browser. For production containerized delivery, a static Nginx server (`nginx:1.27-alpine`) serves the compiled Vite bundle (`dist/`).
+Flight Debrief AI uses a **React 18 + TypeScript SPA frontend** paired with **server-side `/api/*` endpoints** (compatible with Vercel Serverless Functions and the local Node HTTP dev server) so shared demo state persists across browsers and AI API credentials never touch client code. When `/api/*` is unreachable, the frontend falls back cleanly to browser **IndexedDB** (`flight_debrief_ai_db`) and deterministic rule-based recommendations.
 
 ```mermaid
 flowchart TB
-  subgraph Browser["User Browser (Client-Side Runtime)"]
-    UI["React Views & Components\n(Dashboard, NewDebrief, History, Progress, Resources, Prep, Review, Admin, Settings)"]
-    Ctx["AppContext State Provider\n(src/context/AppContext.tsx)"]
+  subgraph Browser["User Browser (Client-Side SPA)"]
+    UI["React Views & AIRecommendationsPanel\n(Dashboard, NewDebrief, History, Progress, Resources, Prep, Review, Admin, Settings)"]
+    Ctx["AppContext & apiClient\n(src/context/AppContext.tsx, src/services/apiClient.ts)"]
     Speech["Web Speech Wrapper\n(src/services/speechService.ts)"]
-    Engine["Local Rule-Based Engines\n(debriefEngine.ts & analyticsEngine.ts)"]
-    Data["Seed Profiles & Study Topics\n(seedData.ts & studyTopics.ts)"]
-    IDB[("IndexedDB: flight_debrief_ai_db\n+ localStorage Fallback\n(src/storage/db.ts)")]
+    RuleEngine["Local Rule-Based Engines\n(debriefEngine.ts, analyticsEngine.ts, fallbackRecommendations.ts)"]
+    IDB[("Offline IndexedDB Cache\n+ localStorage Fallback\n(src/storage/db.ts)")]
   end
 
-  subgraph WebAPIs["Native Browser APIs"]
-    SR["SpeechRecognition / webkitSpeechRecognition"]
-    SS["window.speechSynthesis"]
+  subgraph API["Serverless / Local Node API (/api/*)"]
+    Routes["Vercel Handlers & devServer.ts\n(/api/health, /api/state, /api/debriefs,\n/api/students, /api/study-progress, /api/ai-recommendations)"]
+    Repo["Shared Repository & Idempotent Seeder\n(server/repository.ts)"]
+    AIService["AI Recommendation Service\n(server/ai/recommendationService.ts)"]
+    Guardrails["Safety Guardrails & Schema Sanitizer\n(server/ai/guardrails.ts)"]
+    RateLimit["IP Window Rate Limiter\n(server/rateLimiter.ts)"]
+    GeminiAdapter["Gemini Provider Adapter\n(server/ai/geminiProvider.ts)"]
   end
 
-  subgraph Container["Optional Production Container"]
-    Nginx["Nginx Static Server\n(Dockerfile & nginx.conf)"]
+  subgraph CloudOrLocal["Server-Only External Services & Storage"]
+    Supabase[("Supabase Postgres + RLS\n(supabase/schema.sql)")]
+    LocalStore[("Local Shared JSON Store\n(.data/shared-demo-db.json)")]
+    GeminiAPI["Google Gemini API v1beta\n(gemini-3.6-flash · x-goog-api-key)"]
   end
 
   UI <--> Ctx
   UI --> Speech
-  Speech <--> SR
-  Speech --> SS
-  UI --> Engine
-  Engine --> Data
+  UI --> RuleEngine
   Ctx <--> IDB
-  Ctx --> Data
-  Nginx -. "Serves static dist/ bundle" .-> Browser
+  Ctx <-- "/api/* HTTP JSON" --> Routes
+  Routes --> Repo
+  Routes --> AIService
+  Repo <-- "SUPABASE_SERVICE_ROLE_KEY" --> Supabase
+  Repo <-- "Fallback when Supabase unset" --> LocalStore
+  AIService --> Guardrails
+  AIService --> RateLimit
+  AIService --> GeminiAdapter
+  AIService --> RuleEngine
+  GeminiAdapter <-- "HTTPS REST (Server-Only Key)" --> GeminiAPI
 ```
 
 ---
 
 ## 1. Frontend Architecture
 
-- **Entry & Shell ([src/main.tsx](src/main.tsx), [src/App.tsx](src/App.tsx))**: Renders `AppProvider` wrapping `AppShell`, providing a responsive layout with a desktop sidebar, mobile slide-over navigation drawer, sticky top role/profile switcher bar, toast notifications, and a persistent educational scope footer.
-- **Reusable UI Layer ([src/components/ui.tsx](src/components/ui.tsx), [src/components/DebriefReportViewer.tsx](src/components/DebriefReportViewer.tsx))**: Provides consistent status pills (`StatusBadge`), attribution badges (`OriginBadge`), category badges (`CategoryBadge`), confirmation dialogs (`ConfirmModal`), safety banners (`SafetyBanner`), and the editable 10-section structured debrief report viewer.
-- **View Modules (`src/views/`)**:
-  - `DashboardView.tsx` — Role-adaptive home screen (Student Pilot Dashboard, Instructor Overview, or delegates to `AdminConsoleView.tsx`).
-  - `NewDebriefView.tsx` — Multi-stage voice-first debrief flow (Flight Setup → Voice/Text Dialogue → Editable Report).
-  - `FlightHistoryView.tsx` — Searchable and status-filterable debrief logbook with full record detail inspection and draft deletion.
-  - `LearningProgressView.tsx` — Category-wise difficulty/recommendation charts, chronological reflection timeline, and contributing-debrief drill-down.
-  - `StudyResourcesView.tsx` — Searchable library of 15 educational modules across 5 categories with interactive flashcards, bookmarks, and review status.
-  - `NextFlightPrepView.tsx` — Personalized pre-sortie study plan combining gap-matched modules, recent instructor feedback, and a persistent checklist.
-  - `InstructorReviewView.tsx` — Instructor review queue for inspecting transcripts/reports, recording observations/corrections, approving, or returning for changes.
-  - `AdminConsoleView.tsx` — Sample student/instructor rosters, interactive student-to-instructor assignment, and academy-wide review counts.
-  - `SettingsView.tsx` — Voice/TTS settings, live Web Speech diagnostics, JSON export/import, empty-state clear control, and demo data reset.
+- **Entry & App Shell ([src/main.tsx](src/main.tsx), [src/App.tsx](src/App.tsx))**: Wraps the application in `AppProvider`, providing desktop sidebar navigation, mobile drawer navigation, sticky header Role Switcher (`STUDENT`, `INSTRUCTOR`, `ADMIN`), sample student selector, toast feedback, and live backend/AI mode footer badge.
+- **API Client ([src/services/apiClient.ts](src/services/apiClient.ts))**: Calls `/api/*` endpoints with `AbortController` request timeouts (5s for health checks, 7s for state sync, 15s for AI generation) and surfaces clear error messages on non-2xx responses.
+- **AI Recommendations Component ([src/components/AIRecommendationsPanel.tsx](src/components/AIRecommendationsPanel.tsx))**: Displays server-generated Gemini or local fallback recommendations in **Dashboard**, **Learning Progress**, and **Next-Flight Prep**. Explicitly badges the model source (`AI-Generated (gemini-3.6-flash)` vs `Local Rule-Based Fallback`), last generated timestamp, clickable supporting approved debrief IDs, stale-cache prompt when new approved debriefs exist, interactive study flashcards, recall questions, optional educational study focus input (`<= 300` chars), and guardrail notice alerts.
+- **Diagnostics UI ([src/views/SettingsView.tsx](src/views/SettingsView.tsx))**: Displays live `/api/health` connection mode (`Supabase Postgres (Connected)`, `Local Shared Demo Store (Connected)`, or `Offline Browser IndexedDB Fallback`) and AI provider configuration status (`configured: boolean` — never secrets).
 
 ---
 
-## 2. Data Flow & State Management
+## 2. Backend & Serverless API Layer (`api/*.ts` & `server/`)
 
-All persisted entities flow through **`AppContext`** ([src/context/AppContext.tsx](src/context/AppContext.tsx)):
+All API routes run either as Vercel Serverless Functions (`api/*.ts`) or through `server/devServer.ts` behind Vite's `/api` proxy during `npm run dev`:
 
-1. On initial load, `initializeAndLoadDatabase()` checks IndexedDB for an `initialized` marker. If absent, it seeds sample profiles, debriefs, study progress, and settings from [src/data/seedData.ts](src/data/seedData.ts).
-2. Views dispatch updates through `AppContext` actions (`saveDebriefRecord`, `deleteDebriefRecord`, `assignInstructorToStudent`, `toggleReviewedTopic`, `toggleSavedTopic`, `toggleChecklistItem`, `updateSettings`, `resetDemoData`, `importJsonData`).
-3. Actions persist asynchronously to IndexedDB (and mirror to `localStorage`) before/alongside updating React state, keeping all derived counts (`pendingCountAll`, `pendingCountForActiveInstructor`, `activeStudentDebriefs`, and `computeStudentAnalytics`) consistent across views.
-
----
-
-## 3. Debrief Generation ([src/engine/debriefEngine.ts](src/engine/debriefEngine.ts))
-
-Debrief analysis and report generation use deterministic, transparent rules — **no external LLM is called**:
-
-- **Category Detection (`detectCategoriesInText`)**: Matches student text against domain lexicons across 5 categories (`Air Navigation`, `Meteorology`, `Air Regulations`, `Flight Procedures`, `Aircraft Handling`), including English aviation terminology and selected Hindi/Tamil/Telugu keywords.
-- **Clause & Signal Extraction (`analyzeStudentTurn`)**: Splits student responses into clauses and classifies strengths (`whatWentWell`), challenges (`difficultiesExperienced`), recalled verbal instructor mentions, and revision intents using positive, difficulty, and negation regex guards.
-- **Adaptive Follow-Up Selection (`generateNextCompanionReply`)**: Tracks `askedQuestionIds` across the conversation transcript to prevent repeating questions, acknowledges only the student's actual detected topics, asks category-specific clarifying follow-ups, and covers missing reflection dimensions.
-- **Structured Report Synthesis (`generateStructuredReport`)**: Builds a 10-section `DebriefReport` where student statements cite exact turn IDs/numbers (`source: 'STUDENT'`), while rule-derived learning gaps and matched `STUDY_TOPICS` are explicitly tagged `source: 'SYSTEM'`.
+- **`GET /api/health` ([api/health.ts](api/health.ts))**: Verifies DB connectivity and reports boolean `ai.configured` + provider/model info without exposing credentials.
+- **`GET / POST /api/state` ([api/state.ts](api/state.ts))**: Loads synchronized `students`, `instructors`, `debriefs`, `studyProgress`, and cached `aiRecommendations`; handles `reset-demo`, `clear-debriefs`, and validated snapshot `import` actions.
+- **`POST / PUT / DELETE /api/debriefs` ([api/debriefs.ts](api/debriefs.ts))**: Creates/updates submitted, returned, approved, or draft debriefs and permits deleting `DRAFT` debriefs.
+- **`POST /api/students` ([api/students.ts](api/students.ts))**: Updates student-to-instructor assignments in Admin view.
+- **`POST /api/study-progress` ([api/study-progress.ts](api/study-progress.ts))**: Syncs reviewed topics, saved bookmarks, and Next-Flight checklist items.
+- **`GET / POST /api/ai-recommendations` ([api/ai-recommendations.ts](api/ai-recommendations.ts))**: Serves cached or freshly generated study recommendations for a given `studentId` with optional `force` regeneration and `focusQuestion`.
 
 ---
 
-## 4. Voice Input, Speech Synthesis & Fallback ([src/services/speechService.ts](src/services/speechService.ts))
+## 3. Shared Persistence & Offline Cache
 
-- **Capability Detection**: Checks `window.SpeechRecognition || window.webkitSpeechRecognition` and `window.speechSynthesis` at runtime.
-- **Voice Capture**: When supported, `NewDebriefView` runs recognition with `interimResults = true` and `continuous = true` in the selected locale (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`). Final recognized text populates an editable `<textarea>` (`voice` or `voice-edited` mode) rather than auto-submitting unverified recognition results.
-- **Error & Fallback Handling**: Permission denials (`not-allowed`), missing microphones (`audio-capture`), silent endings, and unsupported browsers show explicit user guidance while keeping the manual text input box permanently available.
-- **Spoken Prompts**: Uses `window.speechSynthesis` with configurable rate and replay controls per AI prompt; pauses TTS automatically before starting microphone capture.
-
----
-
-## 5. Instructor Review & Status Lifecycle
-
-`FlightDebrief.status` enforces explicit transitions:
-
-```mermaid
-stateDiagram-v2
-  [*] --> DRAFT: Generate Report & Save Draft
-  DRAFT --> PENDING_REVIEW: Student Submits
-  [*] --> PENDING_REVIEW: Student Submits Directly
-  PENDING_REVIEW --> APPROVED: Instructor Approves (with timestamp)
-  PENDING_REVIEW --> RETURNED_FOR_CHANGES: Instructor Returns (comment required)
-  RETURNED_FOR_CHANGES --> PENDING_REVIEW: Student Edits & Resubmits
-```
-
-- Every transition appends a `ReviewAuditEvent` (`CREATED_DRAFT`, `SUBMITTED`, `RETURNED_FOR_CHANGES`, `RESUBMITTED`, `APPROVED`) to `reviewHistory`.
-- Official instructor observations (`InstructorReviewData`) remain separate from `studentRecalledInstructorNotes` and are presented as an approved final report only when `status === 'APPROVED'`.
+1. **Primary Cloud Database (Supabase Postgres)**:
+   - Schema defined in [supabase/schema.sql](supabase/schema.sql) across 6 tables: `schools`, `instructors`, `students`, `debriefs`, `study_progress`, `ai_recommendations`.
+   - Row Level Security (`ENABLE ROW LEVEL SECURITY`) is enabled on all tables with zero permissive `anon` policies, so database operations run exclusively through backend `SUPABASE_SERVICE_ROLE_KEY`.
+   - `ensureSupabaseSeeded()` in [server/repository.ts](server/repository.ts) checks if `students` is empty, coalesces concurrent startup calls, and seeds idempotently (`ignoreDuplicates: true`).
+   - Database outages raise `DatabaseUnavailableError`, which `handleApiError()` converts cleanly into HTTP `503` (`code: 'DATABASE_UNAVAILABLE'`).
+2. **Local Shared Store Fallback (`.data/shared-demo-db.json`)**:
+   - Used automatically when `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` are blank so local full-stack development requires zero external services.
+3. **Browser IndexedDB Cache ([src/storage/db.ts](src/storage/db.ts))**:
+   - Mirrors synchronized state locally and keeps student/instructor workflows operational even when offline or static-hosted.
 
 ---
 
-## 6. Persistence Layer ([src/storage/db.ts](src/storage/db.ts))
+## 4. Server-Side AI Recommendation Service & Safety Guardrails
 
-- **Primary Store**: Browser IndexedDB database `flight_debrief_ai_db` (schema version `1`) with 5 object stores: `students`, `instructors`, `debriefs`, `studyProgress`, and `meta`.
-- **Fallback Store**: Mirrors snapshots to `localStorage` (`flight_debrief_ai_fallback_v1`) and automatically falls back to `localStorage` if IndexedDB is blocked or unavailable (for example, in restricted browser modes or JSDOM test runs).
-- **Backup & Restore**: Supports full JSON export (`AppDatabaseSnapshot`) and schema-validated JSON import (`validateImportedSnapshot`).
+Located in `server/ai/`:
+
+1. **Approved-Records-Only Filter ([server/ai/recommendationService.ts](server/ai/recommendationService.ts))**:
+   - Filters strictly for `debrief.studentId === studentId && debrief.status === 'APPROVED'`. Draft, pending, and returned debriefs are never passed to the AI model or cited.
+2. **Anonymization & Fingerprint Caching**:
+   - Prompts pass callsign (`STD-104 (Demo)`) and training stage rather than student/instructor names.
+   - A deterministic fingerprint (`computeApprovedDebriefsFingerprint`) keys `ai_recommendations`. Unchanged approved debriefs return cached results immediately without hitting external AI APIs.
+3. **Modular Provider (`geminiProvider.ts`)**:
+   - Calls Google Gemini `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` using header `x-goog-api-key`, `responseMimeType: "application/json"`, a strict `responseJsonSchema`, temperature `0.2`, `maxOutputTokens: 1400`, and a 12-second `AbortController` timeout.
+   - Classifies `429` quota exhaustion, auth/model errors, timeouts, and network failures into typed `AIProviderError` fallbacks.
+4. **Educational Scope Guardrails (`server/ai/guardrails.ts`)**:
+   - `isOperationalGuidanceRequest()` rejects flight-clearance, solo readiness, defect diagnosis, maintenance sign-off, or checkride pass prompts immediately before external API calls (`EDUCATIONAL_REFUSAL_MESSAGE`).
+   - `validateAndSanitizeAIOutput()` verifies strict JSON schema shape, filters `supporting_debrief_ids` to the student's actual approved debrief IDs, attaches matched local `STUDY_TOPICS` metadata/flashcards, and blocks responses matching prohibited operational clearance/airworthiness phrases (`containsProhibitedOperationalOutput()`).
+5. **Rate Limiting & Deterministic Fallback (`server/rateLimiter.ts`, `src/engine/fallbackRecommendations.ts`)**:
+   - Sliding 1-minute (`AI_RATE_LIMIT_MAX_PER_MIN`) and 24-hour (`AI_RATE_LIMIT_MAX_PER_DAY`) limits prevent runaway API usage on public demo URLs.
+   - Any missing key, rate-limit hit, HTTP `429`, timeout, invalid JSON, or guardrail violation transparently returns `buildFallbackRecommendations` (`source: 'fallback'`) with an explicit `status_reason`.
 
 ---
 
-## 7. Prototype Role Simulation
+## 5. Voice Input & Local Debrief Intelligence
 
-Role switching (`STUDENT`, `INSTRUCTOR`, `ADMIN`) is managed in `AppSettings` and enforced at the UI layer:
-
-- **`STUDENT`**: Accesses personal dashboard, voice debrief creation/resubmission, personal history, personal learning progress, study resources, and next-flight prep. Cannot access instructor approval actions; sidebar pending badge counts only the active student's own pending records.
-- **`INSTRUCTOR`**: Accesses Instructor Overview and Instructor Review queue to approve or return submitted debriefs. Blocked from authoring student debriefs.
-- **`ADMIN`**: Accesses Flying School Administration Overview (student/instructor rosters, persistent instructor reassignments, school-wide counts) and read-only debrief inspection without instructor sign-off privileges.
-
-> Note: This is a client-side demonstration simulation, not production authentication or server-side authorization.
+- **Debrief Extraction & Adaptive Q&A ([src/engine/debriefEngine.ts](src/engine/debriefEngine.ts))**: Unchanged deterministic clause/lexicon extraction across 5 categories (`Air Navigation`, `Meteorology`, `Air Regulations`, `Flight Procedures`, `Aircraft Handling`), building the 10-section report with `STUDENT`, `INSTRUCTOR`, and `SYSTEM` source tags.
+- **Web Speech Wrapper ([src/services/speechService.ts](src/services/speechService.ts))**: Browser `SpeechRecognition` + `SpeechSynthesis` with editable transcript fields and permanent manual text fallback.
 
 ---
 
-## 8. Current Limitations & Future Extension Possibilities
+## 6. Current Limitations
 
-### Current Limitations
-- No server-side database, multi-user sync, or cryptographic authentication.
-- Speech recognition availability and regional language accuracy vary by browser and OS.
-- Rule-based NLP uses keyword and clause patterns rather than semantic language understanding.
-- Sample data and educational modules are fictional/illustrative only.
-
-### Future Extension Possibilities
-- Optional backend API (e.g., PostgreSQL + OAuth/OIDC) for multi-device academy sync and real role-based access control.
-- Offline Whisper/WASM local speech transcription to eliminate browser vendor SpeechRecognition differences.
-- Instructor-authored custom curriculum rubrics and flying-school-specific POH/SOP checklist templates.
-- PDF logbook export and multi-sortie trend cohorts across flight training phases.
+- Role switching in the header is a prototype UI simulation, not OAuth/session-based tenant isolation.
+- In-memory rate limiting in `server/rateLimiter.ts` operates per warm server process instance (serverless cold starts reset in-memory buckets; fingerprint DB caching prevents duplicate generation across instances).
+- Speech recognition support and regional accuracy depend on the visitor's browser and OS speech packs.

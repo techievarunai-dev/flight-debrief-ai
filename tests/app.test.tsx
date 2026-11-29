@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 
 describe('Flight Debrief AI — End-to-End Application Workflows', () => {
+  const originalFetch = globalThis.fetch;
+
   beforeEach(() => {
     window.localStorage.clear();
     // Simulate browser without Web Speech Recognition by default
@@ -12,6 +14,7 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
   });
 
   afterEach(() => {
+    globalThis.fetch = originalFetch;
     cleanup();
     vi.restoreAllMocks();
   });
@@ -174,8 +177,8 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Next-Flight Prep$/i }));
     await screen.findByText(/Previous Instructor Comments/i);
     expect(
-      screen.getByText(/Good reflection and clear approach-speed correction note\./i)
-    ).toBeInTheDocument();
+      screen.getAllByText(/Good reflection and clear approach-speed correction note\./i).length
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it('supports mocked Web Speech recognition capture, editable transcript, and permission error handling', async () => {
@@ -424,5 +427,137 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
     expect(
       screen.getByText(/Verified VOR Morse ident properly; practise setting OBS to intended inbound course\./i)
     ).toBeInTheDocument();
+  });
+
+  it('degrades gracefully when backend /api/* is unavailable and uses browser fallback', async () => {
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error('Network offline')) as unknown as typeof fetch;
+
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    expect(screen.getByText(/Local Rule-Based Fallback/i)).toBeInTheDocument();
+
+    // Regenerate triggers client-side rule fallback without crashing
+    fireEvent.click(
+      screen.getByRole('button', { name: /Regenerate Study Recommendations/i })
+    );
+    await screen.findByText(/Local Rule-Based Fallback/i);
+    expect(
+      screen.getByText(/Browser IndexedDB Fallback/i)
+    ).toBeInTheDocument();
+  });
+
+  it('displays Gemini AI recommendations, handles regeneration, and renders educational guardrail notice', async () => {
+    const { createSeedSnapshot } = await import('../src/data/seedData');
+    const seed = createSeedSnapshot();
+
+    const geminiRec = {
+      student_id: 'stu-1',
+      source: 'gemini' as const,
+      provider: 'gemini',
+      model: 'gemini-3.6-flash',
+      generated_at: '2026-11-29T12:00:00.000Z',
+      based_on_debrief_ids: ['deb-101'],
+      fingerprint: 'deb-101@2026-11-12T13:10:00.000Z',
+      summary:
+        'AI synthesis across approved navigation debriefs emphasizes 1-in-60 drift checks and early ETA revision.',
+      recurring_topics: ['Dead Reckoning & Wind Drift Triangle'],
+      student_reported_difficulties: ['In-flight wind drift recalculation'],
+      instructor_confirmed_observations: [
+        'Capt. Vikram Malhotra (deb-101): Combine track error and closing angle.',
+      ],
+      recommended_revision_topics: [
+        {
+          topic_id: 'nav-dead-reckoning',
+          title: 'Dead Reckoning & Wind Drift Triangle',
+          category: 'Air Navigation' as const,
+          reason: 'Supported by approved debrief deb-101.',
+          short_summary: 'Maintain ground track with systematic 1-in-60 corrections.',
+          study_priority: 'High' as const,
+          flashcards: [
+            {
+              front: 'What two angles form a full heading correction?',
+              back: 'Track error angle plus closing angle.',
+            },
+          ],
+        },
+      ],
+      supporting_debrief_ids: ['deb-101'],
+      suggested_recall_questions: ['How do you compute a 1-in-60 track error?'],
+      confidence_or_evidence_notes:
+        'Grounded strictly in approved debriefs; consult instructor for operational flight decisions.',
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            database: { mode: 'supabase', connected: true },
+            ai: { provider: 'gemini', model: 'gemini-3.6-flash', configured: true },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/state')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'supabase',
+            students: seed.students,
+            instructors: seed.instructors,
+            debriefs: seed.debriefs,
+            studyProgress: seed.studyProgress,
+            aiRecommendations: { 'stu-1': geminiRec },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/ai-recommendations') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')) as { focusQuestion?: string };
+        const isUnsafeQuestion = /cleared to fly solo/i.test(body.focusQuestion || '');
+        return new Response(
+          JSON.stringify({
+            recommendation: {
+              ...geminiRec,
+              guardrail_notice: isUnsafeQuestion
+                ? 'Flight Debrief AI is strictly for educational post-flight reflection and study preparation. It cannot provide operational flight guidance.'
+                : undefined,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/ai-recommendations')) {
+        return new Response(JSON.stringify({ recommendation: geminiRec }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    expect(await screen.findByText(/AI-Generated \(gemini-3\.6-flash\)/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/AI synthesis across approved navigation debriefs emphasizes 1-in-60/i)
+    ).toBeInTheDocument();
+
+    // Navigate to Learning Progress where full AI study focus form is shown
+    fireEvent.click(screen.getByRole('button', { name: /^Learning Progress$/i }));
+    await screen.findByRole('button', { name: /Regenerate AI Recommendations/i });
+
+    // Trigger guardrail check via Ask Study Focus
+    fireEvent.change(
+      screen.getByLabelText(/Optional educational study focus question/i),
+      { target: { value: 'Am I cleared to fly solo tomorrow?' } }
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Ask Study Focus/i }));
+
+    await screen.findByText(/Educational Scope Guardrail:/i);
   });
 });

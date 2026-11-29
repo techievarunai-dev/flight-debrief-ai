@@ -13,6 +13,7 @@ import {
   RotateCcw,
   TrendingUp,
 } from 'lucide-react';
+import { AIRecommendationsPanel } from '../components/AIRecommendationsPanel';
 import {
   Card,
   CategoryBadge,
@@ -569,6 +570,8 @@ export const DashboardView: React.FC = () => {
           )}
         </Card>
       </div>
+
+      <AIRecommendationsPanel compact />
 
       <SafetyBanner />
     </div>

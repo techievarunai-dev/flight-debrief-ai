@@ -25,6 +25,8 @@ export const SettingsView: React.FC = () => {
     students,
     instructors,
     debriefs,
+    backendStatus,
+    refreshSharedState,
     settings,
     setRole,
     setActiveStudentId,
@@ -298,6 +300,56 @@ export const SettingsView: React.FC = () => {
             {LANGUAGE_OPTIONS.map(
               (l) => `${l.nativeLabel}: ${findVoicesForLanguage(l.code).length}`
             ).join(' · ')}
+          </div>
+        </div>
+      </Card>
+
+      {/* Shared Backend & AI Provider Diagnostics */}
+      <Card className="p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Shared Backend &amp; Server AI Status
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Server credentials stay strictly on the server and are never sent to the browser.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshSharedState()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Sync Shared State
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <p className="font-semibold text-slate-700">Database Storage Mode</p>
+            <p className="font-bold text-slate-900">
+              {backendStatus.connected
+                ? backendStatus.mode === 'supabase'
+                  ? 'Supabase Postgres (Connected)'
+                  : 'Local Shared Demo Store (Connected)'
+                : 'Offline Browser IndexedDB Fallback'}
+            </p>
+            {backendStatus.error && (
+              <p className="text-amber-700">{backendStatus.error}</p>
+            )}
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <p className="font-semibold text-slate-700">AI Recommendation Engine</p>
+            <p className="font-bold text-slate-900">
+              {backendStatus.aiConfigured
+                ? `${backendStatus.aiProvider} (${backendStatus.aiModel}) — Key Configured`
+                : 'Local Rule-Based Fallback (No server API key configured)'}
+            </p>
+            <p className="text-slate-500">
+              Uses server-side environment variables only; falls back cleanly on missing keys or quota limits.
+            </p>
           </div>
         </div>
       </Card>

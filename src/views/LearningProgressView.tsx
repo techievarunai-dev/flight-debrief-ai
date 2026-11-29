@@ -9,6 +9,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { AIRecommendationsPanel } from '../components/AIRecommendationsPanel';
 import {
   Card,
   CategoryBadge,
@@ -120,6 +121,8 @@ export const LearningProgressView: React.FC = () => {
               {analytics.narrativeInsight}
             </p>
           </Card>
+
+          <AIRecommendationsPanel />
 
           {/* Category Breakdown Chart & Clickable Drill-Down */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

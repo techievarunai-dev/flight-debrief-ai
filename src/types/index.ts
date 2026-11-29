@@ -208,3 +208,48 @@ export interface LanguageOption {
   nativeLabel: string;
   recognitionNote: string;
 }
+
+export interface AIRecommendedTopicItem {
+  topic_id: string;
+  title: string;
+  category: LearningCategory;
+  reason: string;
+  short_summary: string;
+  study_priority: 'High' | 'Medium' | 'Foundational';
+  flashcards: { front: string; back: string }[];
+}
+
+export interface AIRecommendationResult {
+  student_id: string;
+  source: 'gemini' | 'fallback';
+  provider: string;
+  model: string;
+  generated_at: string;
+  based_on_debrief_ids: string[];
+  fingerprint: string;
+  status_reason?: string;
+  guardrail_notice?: string;
+  summary: string;
+  recurring_topics: string[];
+  student_reported_difficulties: string[];
+  instructor_confirmed_observations: string[];
+  recommended_revision_topics: AIRecommendedTopicItem[];
+  supporting_debrief_ids: string[];
+  suggested_recall_questions: string[];
+  confidence_or_evidence_notes: string;
+}
+
+export interface BackendHealthInfo {
+  ok: boolean;
+  database: {
+    mode: 'supabase' | 'local-file';
+    connected: boolean;
+    error?: string;
+  };
+  ai: {
+    provider: string;
+    model: string;
+    configured: boolean;
+  };
+}
+

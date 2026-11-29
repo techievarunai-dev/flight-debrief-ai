@@ -11,6 +11,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import { AIRecommendationsPanel } from '../components/AIRecommendationsPanel';
 import {
   Card,
   CategoryBadge,
@@ -85,6 +86,8 @@ export const NextFlightPrepView: React.FC = () => {
           </div>
         </div>
       </Card>
+
+      <AIRecommendationsPanel />
 
       {activeStudentDebriefs.length === 0 ? (
         <EmptyState
