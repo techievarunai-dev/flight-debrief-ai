@@ -1,0 +1,428 @@
+import React from 'react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '../src/App';
+
+describe('Flight Debrief AI — End-to-End Application Workflows', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    // Simulate browser without Web Speech Recognition by default
+    delete (window as unknown as Record<string, unknown>).SpeechRecognition;
+    delete (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders Student Dashboard, executes full text-fallback debrief, submits, persists across refresh, and completes Instructor return & approval workflows', async () => {
+    const { unmount } = render(<App />);
+
+    // 1. Wait for initial seed hydration on Dashboard
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    expect(
+      screen.getAllByText(/does not provide operational flight instructions/i).length
+    ).toBeGreaterThanOrEqual(1);
+
+    // 2. Start Flight Debrief from Dashboard primary CTA
+    fireEvent.click(screen.getByRole('button', { name: /Start Flight Debrief/i }));
+    await screen.findByText(/Pre-Debrief Sortie Details/i);
+
+    // Verify setup validation when exercise is empty
+    fireEvent.click(screen.getByRole('button', { name: /Begin Flight Debrief/i }));
+    expect(
+      screen.getByText(/Please enter or select the exercise/i)
+    ).toBeInTheDocument();
+
+    // Fill setup fields & start debrief
+    fireEvent.change(screen.getByLabelText(/Exercise or Manoeuvre Practised/i), {
+      target: { value: 'QA Test Crosswind Circuit' },
+    });
+    fireEvent.change(screen.getByLabelText(/Aircraft Type or Registration/i), {
+      target: { value: 'Cessna 172S (VT-QAT)' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Begin Flight Debrief/i }));
+
+    // Verify exact opening prompt + honest Speech Recognition unavailable notice
+    await screen.findByText(
+      /Welcome back! Let's reflect on your flight. Tell me which exercises or manoeuvres you practised today\./i
+    );
+    expect(
+      screen.getByText(/Speech Recognition Unsupported — Text Mode Active/i)
+    ).toBeInTheDocument();
+
+    // Empty input validation
+    fireEvent.click(screen.getByRole('button', { name: /Send Response/i }));
+    expect(
+      screen.getByText(/Please speak into the microphone or type your flight reflection/i)
+    ).toBeInTheDocument();
+
+    // Send student reflection
+    const textarea = screen.getByLabelText(/Your Reflection/i);
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          'My downwind checks went well, but I bounced slightly during the flare in crosswind.',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Response/i }));
+
+    // Adaptive follow-up response appears
+    await screen.findByText(/Thanks for sharing about/i);
+
+    // End debrief & generate structured report
+    fireEvent.click(
+      screen.getByRole('button', { name: /End Debrief & Generate Report/i })
+    );
+    await screen.findByText(/1\. Flight Information/i);
+    expect(screen.getByText(/7\. Potential Learning Gaps/i)).toBeInTheDocument();
+
+    // Edit debrief notes and submit to instructor
+    fireEvent.click(screen.getByRole('button', { name: /^Edit Debrief$/i }));
+    const notesArea = screen.getByPlaceholderText(/Add personal reminders/i);
+    fireEvent.change(notesArea, {
+      target: { value: 'Review target final approach speed before next sortie.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Submit to Instructor/i }));
+
+    // Navigates to Flight History detail view showing Pending Review
+    await screen.findAllByText(/QA Test Crosswind Circuit/i);
+    expect(screen.getAllByText(/Pending Review/i).length).toBeGreaterThan(0);
+
+    // 3. Simulate page refresh (unmount + remount App) and verify persistence
+    unmount();
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    await screen.findAllByText(/QA Test Crosswind Circuit/i);
+
+    // Verify Flight History search & filters
+    const searchInput = screen.getByLabelText(/Search flight debrief history/i);
+    fireEvent.change(searchInput, { target: { value: 'VT-QAT' } });
+    expect(screen.getAllByText(/QA Test Crosswind Circuit/i).length).toBeGreaterThan(0);
+    fireEvent.change(searchInput, { target: { value: '' } });
+
+    // 4. Switch role to Instructor and test Return for Changes + Approval
+    const roleGroup = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup).getByRole('button', { name: /^Instructor$/i }));
+    await screen.findByText(/Instructor Review Portal/i);
+
+    // Select QA Test Crosswind Circuit in review queue
+    fireEvent.click(screen.getAllByText(/QA Test Crosswind Circuit/i)[0]);
+
+    // Attempt Return for Changes without comment -> must fail validation
+    fireEvent.click(screen.getByRole('button', { name: /Return for Changes/i }));
+    expect(
+      screen.getByText(/A return comment explaining what the student should update is required/i)
+    ).toBeInTheDocument();
+
+    // Return with valid comment
+    fireEvent.change(screen.getByLabelText(/Requested Student Changes Comment/i), {
+      target: { value: 'Please add your observed final approach speed in knots.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Return for Changes/i }));
+    await screen.findAllByText(/Returned for Student Changes by/i);
+
+    // Switch back to Student, open returned record, edit & resubmit
+    const roleGroup2 = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup2).getByRole('button', { name: /^Student$/i }));
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    const matchingRows = await screen.findAllByText(/QA Test Crosswind Circuit/i);
+    fireEvent.click(matchingRows[0]);
+
+    await screen.findByRole('button', { name: /Edit Reflection & Resubmit/i });
+    fireEvent.click(screen.getByRole('button', { name: /Edit Reflection & Resubmit/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Resubmit to Instructor/i }));
+
+    // Switch back to Instructor and Approve
+    const roleGroup3 = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup3).getByRole('button', { name: /^Instructor$/i }));
+    const instMatches = await screen.findAllByText(/QA Test Crosswind Circuit/i);
+    fireEvent.click(instMatches[0]);
+
+    fireEvent.change(screen.getByLabelText(/Instructor Observations/i), {
+      target: { value: 'Good reflection and clear approach-speed correction note.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Approve Debrief/i }));
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+    expect(
+      screen.getAllByText(/Good reflection and clear approach-speed correction note\./i).length
+    ).toBeGreaterThanOrEqual(2);
+
+    // Switch back to Student and verify student sees the Approved Final Report
+    const roleGroup4 = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup4).getByRole('button', { name: /^Student$/i }));
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    const approvedMatches = await screen.findAllByText(/QA Test Crosswind Circuit/i);
+    fireEvent.click(approvedMatches[0]);
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+    expect(
+      screen.getByText(/Good reflection and clear approach-speed correction note\./i)
+    ).toBeInTheDocument();
+
+    // 8. Student views updated learning recommendations in Learning Progress & Next-Flight Prep
+    fireEvent.click(screen.getByRole('button', { name: /^Learning Progress$/i }));
+    await screen.findByText(/Recommended Study Modules Linked to Your Debriefs/i);
+    expect(
+      screen.getAllByText(/Stabilized Approach, Roundout & Landing Flare/i).length
+    ).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next-Flight Prep$/i }));
+    await screen.findByText(/Previous Instructor Comments/i);
+    expect(
+      screen.getByText(/Good reflection and clear approach-speed correction note\./i)
+    ).toBeInTheDocument();
+  });
+
+  it('supports mocked Web Speech recognition capture, editable transcript, and permission error handling', async () => {
+    class MockSpeechRecognition {
+      continuous = false;
+      interimResults = false;
+      lang = 'en-IN';
+      maxAlternatives = 1;
+      onstart: ((ev: Event) => void) | null = null;
+      onend: ((ev: Event) => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      onresult: ((ev: unknown) => void) | null = null;
+      static mode: 'success' | 'not-allowed' | 'empty-end' = 'success';
+
+      start() {
+        this.onstart?.(new Event('start'));
+        if (MockSpeechRecognition.mode === 'not-allowed') {
+          this.onerror?.({ error: 'not-allowed' });
+          return;
+        }
+        if (MockSpeechRecognition.mode === 'empty-end') {
+          this.onend?.(new Event('end'));
+          return;
+        }
+        this.onresult?.({
+          resultIndex: 0,
+          results: [
+            Object.assign([{ transcript: 'My steep turns held altitude well.' }], {
+              isFinal: true,
+            }),
+          ],
+        });
+      }
+      stop() {
+        this.onend?.(new Event('end'));
+      }
+      abort() {
+        this.onend?.(new Event('end'));
+      }
+    }
+
+    (window as unknown as Record<string, unknown>).SpeechRecognition =
+      MockSpeechRecognition;
+
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Start Flight Debrief/i }));
+    fireEvent.change(screen.getByLabelText(/Exercise or Manoeuvre Practised/i), {
+      target: { value: 'Steep Turns' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Begin Flight Debrief/i }));
+
+    await screen.findByText(/Microphone Ready/i);
+
+    // 1. Silent end without speech displays honest retry notice
+    MockSpeechRecognition.mode = 'empty-end';
+    fireEvent.click(screen.getByRole('button', { name: /Start voice recording/i }));
+    await screen.findByText(/Microphone capture ended without detecting speech/i);
+
+    // 2. Permission denied error displays clear permission guidance
+    MockSpeechRecognition.mode = 'not-allowed';
+    fireEvent.click(screen.getByRole('button', { name: /Start voice recording/i }));
+    await screen.findByText(/Microphone access was denied or blocked/i);
+
+    // 3. Successful speech capture populates editable textarea
+    MockSpeechRecognition.mode = 'success';
+    fireEvent.click(screen.getByRole('button', { name: /Start voice recording/i }));
+    const textarea = screen.getByLabelText(/Your Reflection/i) as HTMLTextAreaElement;
+    expect(textarea.value).toContain('My steep turns held altitude well.');
+  });
+
+  it('exercises Learning Progress drill-down, Study Resources flashcards, Next-Flight Prep, Admin assignment, and Empty States', async () => {
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    // Learning Progress drill-down
+    fireEvent.click(screen.getByRole('button', { name: /^Learning Progress$/i }));
+    await screen.findByText(/Learning Indicators — Not Proficiency Assessments/i);
+    fireEvent.click(screen.getByRole('button', { name: /Air Navigation/i }));
+    await screen.findByText(/Why Air Navigation appeared in your learning indicators/i);
+
+    // Study Resources flashcard flip
+    fireEvent.click(screen.getByRole('button', { name: /^Study Resources$/i }));
+    await screen.findByText(/Study Resources & Revision Cards/i);
+    fireEvent.click(screen.getByText(/Tap card to check your recall/i));
+    await screen.findByText(/Revision Answer/i);
+
+    // Next-Flight Prep checklist addition
+    fireEvent.click(screen.getByRole('button', { name: /^Next-Flight Prep$/i }));
+    await screen.findByText(/Next-Flight Preparation Plan/i);
+    fireEvent.change(screen.getByLabelText(/Add preparation checklist item/i), {
+      target: { value: 'Verify airfield METAR prior to pre-flight brief' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+    await screen.findByText(/Verify airfield METAR prior to pre-flight brief/i);
+
+    // Flying School Admin console & instructor reassignment
+    const roleGroup = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup).getByRole('button', { name: /Flying School Admin/i }));
+    await screen.findByText(/Flying School Administration Overview/i);
+    const assignSelect = screen.getByLabelText(/Assign instructor for Aarav Sharma/i);
+    fireEvent.change(assignSelect, { target: { value: 'inst-2' } });
+    await waitFor(() => {
+      expect((assignSelect as HTMLSelectElement).value).toBe('inst-2');
+    });
+
+    // Verify Admin inspecting a debrief in Instructor Review sees read-only Admin Inspection Mode
+    fireEvent.click(screen.getByRole('button', { name: /View Review Queue/i }));
+    await screen.findByText(/Admin Inspection Mode \(Read-Only\)/i);
+    expect(screen.queryByRole('button', { name: /Approve Debrief/i })).not.toBeInTheDocument();
+
+    // Settings: Clear All Debriefs -> Empty States -> Reset Demo Data
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/i }));
+    await screen.findByText(/IndexedDB Data Backup, Import & Demo Reset/i);
+    fireEvent.click(screen.getByRole('button', { name: /Clear All Debriefs/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Clear Debriefs$/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    await screen.findByText(/No flight debriefs saved yet/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Reset Demo Data/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Restore Demo Data$/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Dashboard$/i }));
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    const restoredMatches = await screen.findAllByText(
+      /VOR Radial Intercepts & Flight Planning Review/i
+    );
+    expect(restoredMatches.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('executes exact Priority 7 scenario: Aarav VOR radial intercepts -> Capt. Vikram Malhotra approves -> Aarav verifies on Dashboard, History, Learning Progress & after refresh, plus student isolation', async () => {
+    const { unmount } = render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    // 1. Verify initial counts (5 submitted, 3 approved) and student data isolation on Priya Nair
+    const studentSelect = screen.getByLabelText(/Select sample student profile/i);
+    fireEvent.change(studentSelect, { target: { value: 'stu-2' } });
+    await screen.findByText(/Welcome back, Priya Nair/i);
+    expect(screen.queryByText(/Cross-Country Navigation — Triangular Route/i)).not.toBeInTheDocument();
+
+    // Switch back to Aarav Sharma
+    fireEvent.change(studentSelect, { target: { value: 'stu-1' } });
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    // 2. Aarav starts a new debrief on VOR radial intercepts
+    fireEvent.click(screen.getByRole('button', { name: /Start Flight Debrief/i }));
+    await screen.findByText(/Pre-Debrief Sortie Details/i);
+
+    fireEvent.change(screen.getByLabelText(/Exercise or Manoeuvre Practised/i), {
+      target: { value: 'VOR Radial Intercepts Solo Prep' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Begin Flight Debrief/i }));
+    await screen.findByText(/Welcome back! Let's reflect on your flight/i);
+
+    const textarea = screen.getByLabelText(/Your Reflection/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: 'I had difficulty with VOR radial intercepts when setting the OBS inbound course.',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Response/i }));
+
+    // Contextual navigation follow-up appears
+    await screen.findByText(/Regarding navigation, which part felt most demanding/i);
+
+    // Complete conversation & generate structured report
+    fireEvent.click(screen.getByRole('button', { name: /End Debrief & Generate Report/i }));
+    const vorStudyMatches = await screen.findAllByText(/VOR Radial Orientation & Intercepts/i);
+    expect(vorStudyMatches.length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/I had difficulty with VOR radial intercepts when setting the OBS inbound course\./i).length
+    ).toBeGreaterThanOrEqual(1);
+
+    // Edit note & submit to Capt. Vikram Malhotra
+    fireEvent.click(screen.getByRole('button', { name: /^Edit Debrief$/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Add personal reminders/i), {
+      target: { value: 'Practise TO/FROM flag checks before next flight.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Submit to Instructor/i }));
+    await screen.findAllByText(/VOR Radial Intercepts Solo Prep/i);
+
+    // 3. Capt. Vikram Malhotra opens that submission, inspects transcript/report, adds observations & approves
+    const roleGroup = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup).getByRole('button', { name: /^Instructor$/i }));
+    await screen.findByText(/Instructor Review Portal/i);
+
+    // Verify Instructor cannot open New Debrief directly while in Instructor role
+    fireEvent.click(screen.getByRole('button', { name: /^New Debrief$/i }));
+    await screen.findByText(/Switch to Student Pilot Role to Start a Debrief/i);
+    fireEvent.click(screen.getByRole('button', { name: /^Instructor Review/i }));
+
+    const vorQueueMatches = await screen.findAllByText(/VOR Radial Intercepts Solo Prep/i);
+    fireEvent.click(vorQueueMatches[0]);
+
+    // Verify transcript button shows student's actual conversation
+    fireEvent.click(screen.getByRole('button', { name: /Original Conversation Transcript/i }));
+    await screen.findByText(/Regarding navigation, which part felt most demanding/i);
+
+    fireEvent.change(screen.getByLabelText(/Instructor Observations/i), {
+      target: {
+        value: 'Verified VOR Morse ident properly; practise setting OBS to intended inbound course.',
+      },
+    });
+    fireEvent.change(screen.getByLabelText(/Misunderstandings Corrected/i), {
+      target: {
+        value: 'Clarified TO/FROM flag meaning relative to radial outbound vs course inbound.',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Approve Debrief/i }));
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+
+    // 4. Aarav returns to Student Dashboard, Flight History & Learning Progress
+    const roleGroupBack = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroupBack).getByRole('button', { name: /^Student$/i }));
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'P' && /6 submitted debriefs here/i.test(el.textContent ?? ''))
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    const approvedRow = await screen.findAllByText(/VOR Radial Intercepts Solo Prep/i);
+    fireEvent.click(approvedRow[0]);
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+    expect(
+      screen.getByText(/Verified VOR Morse ident properly; practise setting OBS to intended inbound course\./i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Learning Progress$/i }));
+    await screen.findByText(/Based on 6 submitted debriefs \(4 instructor-approved\)/i);
+
+    // 5. Simulate page refresh and verify persistence remains intact
+    unmount();
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'P' && /6 submitted debriefs here/i.test(el.textContent ?? ''))
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    const persistedRow = await screen.findAllByText(/VOR Radial Intercepts Solo Prep/i);
+    fireEvent.click(persistedRow[0]);
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+    expect(
+      screen.getByText(/Verified VOR Morse ident properly; practise setting OBS to intended inbound course\./i)
+    ).toBeInTheDocument();
+  });
+});

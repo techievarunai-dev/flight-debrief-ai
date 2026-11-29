@@ -1,0 +1,9 @@
+services:
+  flight-debrief-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: flight-debrief-ai
+    ports:
+      - "8080:80"
+    restart: unless-stopped
