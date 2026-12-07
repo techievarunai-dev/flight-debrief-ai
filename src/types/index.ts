@@ -77,10 +77,16 @@ export interface ConversationTurn {
 export interface AttributedItem {
   id: string;
   text: string;
+  rawText?: string;
+  cleanedText?: string;
   source: 'STUDENT' | 'INSTRUCTOR' | 'SYSTEM';
   sourceTurnId?: string;
   sourceTurnNumber?: number;
   category?: LearningCategory;
+  confidence?: 'low' | 'medium' | 'high';
+  needsClarification?: boolean;
+  topicLabel?: string;
+  explanation?: string;
 }
 
 export interface SuggestedTopicRef {
@@ -88,7 +94,65 @@ export interface SuggestedTopicRef {
   title: string;
   category: LearningCategory;
   reason: string;
+  studyAction?: string;
+  selfCheckQuestion?: string;
+  selfCheckAnswer?: string;
   source: 'SYSTEM';
+}
+
+export interface DebriefAIAnalysisOutput {
+  summary: string;
+  student_reflection: {
+    what_went_well: string[];
+    reported_difficulties: string[];
+    student_questions: string[];
+  };
+  learning_gaps: {
+    topic: string;
+    difficulty: string;
+    evidence: string;
+    confidence: 'low' | 'medium' | 'high';
+  }[];
+  recommendations: {
+    topic: string;
+    revision_action: string;
+    reason: string;
+    study_activity: string;
+    self_assessment_question: string;
+  }[];
+  next_flight_preparation: {
+    revision_topics: string[];
+    revision_notes: string[];
+    recall_questions: string[];
+    instructor_discussion_points: string[];
+  };
+  safety_notice: string;
+}
+
+export interface DebriefAIAnalysisMeta {
+  source: 'openrouter' | 'fallback';
+  provider: string;
+  model: string;
+  generatedAt: string;
+  fingerprint: string;
+  statusLabel:
+    | 'AI analysis completed'
+    | 'AI analysis unavailable'
+    | 'Local fallback used';
+  statusReason?: string;
+  guardrailNotice?: string;
+  structured?: DebriefAIAnalysisOutput;
+}
+
+export interface AITestConnectionResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  configured: boolean;
+  mode: 'openrouter' | 'fallback';
+  responseTimeMs: number;
+  message: string;
+  error?: string;
 }
 
 export interface DebriefReport {
@@ -101,6 +165,10 @@ export interface DebriefReport {
   conceptsToRevise: SuggestedTopicRef[];
   nextLessonSuggestions: AttributedItem[];
   studentOwnNotes: string;
+  suspectedFactors?: string[];
+  emotionalReflections?: string[];
+  studentResponseCount?: number;
+  aiAnalysis?: DebriefAIAnalysisMeta;
 }
 
 export interface InstructorReviewData {
@@ -135,6 +203,8 @@ export interface FlightDebrief {
   instructorId: string;
   flightDate: string;
   aircraftType: string;
+  aircraftRegistration?: string;
+  safetyFlagged?: boolean;
   exercise: string;
   language: SupportedLanguage;
   status: DebriefStatus;
@@ -221,7 +291,7 @@ export interface AIRecommendedTopicItem {
 
 export interface AIRecommendationResult {
   student_id: string;
-  source: 'gemini' | 'fallback';
+  source: 'openrouter' | 'gemini' | 'fallback';
   provider: string;
   model: string;
   generated_at: string;
@@ -250,6 +320,11 @@ export interface BackendHealthInfo {
     provider: string;
     model: string;
     configured: boolean;
+  };
+  tts?: {
+    mode: 'elevenlabs' | 'browser';
+    configured: boolean;
+    charactersUsed: number;
   };
 }
 

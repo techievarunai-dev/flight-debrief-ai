@@ -8,6 +8,7 @@ import {
   Info,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
   User,
   UserCheck,
   X,
@@ -55,7 +56,7 @@ export const StatusBadge: React.FC<{ status: DebriefStatus }> = ({ status }) => 
 };
 
 export const OriginBadge: React.FC<{
-  source: 'STUDENT' | 'INSTRUCTOR' | 'SYSTEM';
+  source: 'STUDENT' | 'INSTRUCTOR' | 'SYSTEM' | 'AI';
   turnNumber?: number;
 }> = ({ source, turnNumber }) => {
   if (source === 'STUDENT') {
@@ -71,6 +72,14 @@ export const OriginBadge: React.FC<{
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
         <UserCheck className="w-3 h-3" />
         Instructor-Provided
+      </span>
+    );
+  }
+  if (source === 'AI') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-800 border border-indigo-200">
+        <Sparkles className="w-3 h-3" />
+        AI-Generated Educational Suggestion
       </span>
     );
   }

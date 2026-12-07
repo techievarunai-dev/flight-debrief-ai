@@ -13,9 +13,12 @@ import {
   Plane,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Send,
+  ShieldAlert,
+  Sparkles,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -45,6 +48,8 @@ interface DebriefReportViewerProps {
   onSaveDraft?: (updated: FlightDebrief) => Promise<void> | void;
   onSubmitToInstructor?: (updated: FlightDebrief) => Promise<void> | void;
   onOpenStudyTopic?: (topicId: string) => void;
+  onRetryAiAnalysis?: () => Promise<void> | void;
+  isRetryingAi?: boolean;
 }
 
 export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
@@ -54,6 +59,8 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
   onSaveDraft,
   onSubmitToInstructor,
   onOpenStudyTopic,
+  onRetryAiAnalysis,
+  isRetryingAi = false,
 }) => {
   const { students, instructors, saveDebriefRecord, pushToast, navigateTo } = useApp();
 
@@ -69,6 +76,8 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
   );
   const [newExerciseText, setNewExerciseText] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [rawExpandedMap, setRawExpandedMap] = useState<Record<string, boolean>>({});
+  const [answerExpandedMap, setAnswerExpandedMap] = useState<Record<string, boolean>>({});
 
   // Sync draft if incoming debrief prop changes (e.g., selecting a different record)
   React.useEffect(() => {
@@ -441,7 +450,7 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Aircraft / Registration</dt>
+              <dt className="text-xs text-slate-500">Aircraft Type</dt>
               <dd className="font-medium text-slate-900">
                 {isEditing ? (
                   <input
@@ -455,6 +464,27 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
                   />
                 ) : (
                   draft.aircraftType || 'Not specified'
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Aircraft Registration</dt>
+              <dd className="font-medium text-slate-900">
+                {isEditing ? (
+                  <input
+                    type="text"
+                    value={draft.aircraftRegistration ?? ''}
+                    placeholder="Optional (e.g., VT-FDA)"
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        aircraftRegistration: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="mt-1 w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                  />
+                ) : (
+                  draft.aircraftRegistration || 'Not specified'
                 )}
               </dd>
             </div>
@@ -567,37 +597,59 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
           </div>
           {draft.report.whatWentWell.length === 0 ? (
             <p className="text-sm text-slate-500 italic">
-              No specific strengths mentioned during reflection.
+              Not enough information yet. Add detail to fill this in.
             </p>
           ) : (
             <ul className="space-y-2.5">
-              {draft.report.whatWentWell.map((item) => (
-                <li
-                  key={item.id}
-                  className="p-3 rounded-lg bg-emerald-50/50 border border-emerald-200/70 flex items-start justify-between gap-2"
-                >
-                  <div>
-                    <p className="text-sm text-slate-800">{item.text}</p>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      <OriginBadge
-                        source={item.source}
-                        turnNumber={item.sourceTurnNumber}
-                      />
-                      {item.category && <CategoryBadge category={item.category} />}
+              {draft.report.whatWentWell.map((item) => {
+                const hasRawDiff = Boolean(item.rawText && item.rawText.trim() !== item.text.trim());
+                const showRaw = !!rawExpandedMap[item.id];
+                return (
+                  <li
+                    key={item.id}
+                    className="p-3 rounded-lg bg-emerald-50/50 border border-emerald-200/70 flex items-start justify-between gap-2"
+                  >
+                    <div>
+                      <p className="text-sm text-slate-800">{item.text}</p>
+                      {hasRawDiff && (
+                        <div className="mt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRawExpandedMap((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                            }
+                            className="text-[11px] font-medium text-sky-700 hover:underline cursor-pointer"
+                          >
+                            {showRaw ? 'hide raw' : 'view raw'}
+                          </button>
+                          {showRaw && (
+                            <p className="mt-1 text-xs text-slate-500 italic bg-white/70 p-2 rounded border border-slate-200">
+                              Raw: &ldquo;{item.rawText}&rdquo;
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        <OriginBadge
+                          source={item.source}
+                          turnNumber={item.sourceTurnNumber}
+                        />
+                        {item.category && <CategoryBadge category={item.category} />}
+                      </div>
                     </div>
-                  </div>
-                  {isEditing && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveStrength(item.id)}
-                      className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
-                      aria-label="Remove strength"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </li>
-              ))}
+                    {isEditing && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveStrength(item.id)}
+                        className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
+                        aria-label="Remove strength"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
           {isEditing && (
@@ -662,6 +714,30 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
               ))}
             </ul>
           )}
+          {draft.report.suspectedFactors && draft.report.suspectedFactors.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-slate-100">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                Suspected Contributing Factors (Student Hypothesis)
+              </p>
+              <ul className="space-y-1 text-xs text-slate-700 list-disc pl-4">
+                {draft.report.suspectedFactors.map((f, idx) => (
+                  <li key={idx}>{f}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {draft.report.emotionalReflections && draft.report.emotionalReflections.length > 0 && (
+            <div className="mt-2.5 pt-2.5 border-t border-slate-100">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                Emotional Reflection (Not a Technical Gap)
+              </p>
+              <ul className="space-y-1 text-xs text-slate-600 italic list-disc pl-4">
+                {draft.report.emotionalReflections.map((em, idx) => (
+                  <li key={idx}>{em}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {isEditing && (
             <div className="mt-3 space-y-2">
               <div className="flex flex-col sm:flex-row gap-2">
@@ -698,9 +774,9 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
         </Card>
       </div>
 
-      {/* 6. Instructor Feedback (Strict Separation between Student Recall & Official Instructor Review) */}
-      <Card className="p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+      {/* 6. Instructor Feedback (Strict Separation between 6A Unverified Student Recall & 6B Confirmed Instructor Review) */}
+      <Card className="p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
             6. Instructor Feedback & Review
           </h3>
@@ -713,7 +789,46 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
           )}
         </div>
 
-        {/* Official instructor section: only shown as approved final report after APPROVED */}
+        {/* 6A. Student-recalled instructor notes (Unverified) */}
+        <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <p className="text-xs font-semibold text-slate-700">
+              6A. Instructor feedback recalled by the student — <span className="text-amber-700">Unverified</span>
+            </p>
+            <OriginBadge source="STUDENT" />
+          </div>
+          {isEditing ? (
+            <textarea
+              rows={2}
+              value={draft.report.studentRecalledInstructorNotes}
+              onChange={(e) =>
+                updateReportField('studentRecalledInstructorNotes', e.target.value)
+              }
+              placeholder="Note any verbal feedback your instructor shared after the flight (optional)..."
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            />
+          ) : draft.report.studentRecalledInstructorNotes ? (
+            <p className="text-sm text-slate-700 leading-relaxed">
+              {draft.report.studentRecalledInstructorNotes}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 italic">
+              No verbal instructor feedback recalled by the student.
+            </p>
+          )}
+        </div>
+
+        {/* 6B. Official instructor review (Confirmed) */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-700">
+              6B. Instructor feedback directly entered or confirmed by the instructor —{' '}
+              <span className={draft.status === 'APPROVED' ? 'text-emerald-700' : 'text-slate-500'}>
+                {draft.status === 'APPROVED' ? 'Confirmed' : 'Pending confirmation'}
+              </span>
+            </p>
+            {draft.status === 'APPROVED' && <OriginBadge source="INSTRUCTOR" />}
+          </div>
         {draft.status === 'APPROVED' && draft.instructorReview ? (
           <div className="space-y-4">
             <div className="p-4 sm:p-5 rounded-xl bg-emerald-50/60 border border-emerald-200 border-l-4 border-l-emerald-600">
@@ -796,33 +911,7 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
             </span>
           </div>
         )}
-
-        {/* Student-recalled instructor notes (distinct from official instructor verification) */}
-        {(draft.report.studentRecalledInstructorNotes || isEditing) && (
-          <div className="mt-4 pt-4 border-t border-slate-200">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <p className="text-xs font-semibold text-slate-600">
-                Instructor Feedback Recalled by Student (Unverified Student Note)
-              </p>
-              <OriginBadge source="STUDENT" />
-            </div>
-            {isEditing ? (
-              <textarea
-                rows={2}
-                value={draft.report.studentRecalledInstructorNotes}
-                onChange={(e) =>
-                  updateReportField('studentRecalledInstructorNotes', e.target.value)
-                }
-                placeholder="Note any verbal feedback your instructor shared after the flight (optional)..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            ) : (
-              <p className="text-sm text-slate-700 leading-relaxed">
-                {draft.report.studentRecalledInstructorNotes}
-              </p>
-            )}
-          </div>
-        )}
+        </div>
       </Card>
 
       {/* 7. Potential Learning Gaps, 8. Concepts to Revise, 9. Next Lesson Preparation */}
@@ -836,18 +925,53 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
           </div>
           {draft.report.potentialLearningGaps.length === 0 ? (
             <p className="text-sm text-slate-500">
-              No specific learning gaps inferred from the entered reflection.
+              No specific learning gap identified from this response.
             </p>
           ) : (
             <ul className="space-y-2.5">
-              {draft.report.potentialLearningGaps.map((gap) => (
-                <li
-                  key={gap.id}
-                  className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-700 leading-relaxed"
-                >
-                  {gap.text}
-                </li>
-              ))}
+              {draft.report.potentialLearningGaps.map((gap) => {
+                const confLabel = gap.confidence
+                  ? `${gap.confidence.charAt(0).toUpperCase()}${gap.confidence.slice(1)}`
+                  : null;
+                return (
+                  <li
+                    key={gap.id}
+                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-700 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-semibold text-slate-900">
+                        {gap.topicLabel ?? gap.category ?? 'Learning Gap'}
+                      </span>
+                      {confLabel && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            gap.confidence === 'high'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : gap.confidence === 'medium'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {confLabel} Confidence
+                        </span>
+                      )}
+                    </div>
+                    {gap.cleanedText ? (
+                      <>
+                        <p className="text-xs text-slate-600">
+                          <strong>Student statement:</strong> "{gap.cleanedText}"
+                          {gap.sourceTurnNumber ? ` (Turn #${gap.sourceTurnNumber})` : ''}
+                        </p>
+                        {gap.explanation && (
+                          <p className="text-xs text-slate-600">{gap.explanation}</p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="leading-relaxed">{gap.text}</p>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
@@ -861,29 +985,65 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
           </div>
           {draft.report.conceptsToRevise.length === 0 ? (
             <p className="text-sm text-slate-500">
-              Browse Study Resources to explore revision notes across all 5 categories.
+              No additional study recommendation identified from this debrief.
             </p>
           ) : (
             <ul className="space-y-2.5">
-              {draft.report.conceptsToRevise.map((ref) => (
-                <li
-                  key={ref.topicId}
-                  className="p-3 rounded-lg bg-sky-50/50 border border-sky-200/80"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-sm font-semibold text-slate-900">{ref.title}</p>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-600">{ref.reason}</p>
-                  <button
-                    type="button"
-                    onClick={() => openTopic(ref.topicId)}
-                    className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-900 cursor-pointer no-print"
+              {draft.report.conceptsToRevise.map((ref) => {
+                const showAns = !!answerExpandedMap[ref.topicId];
+                return (
+                  <li
+                    key={ref.topicId}
+                    className="p-3 rounded-lg bg-sky-50/50 border border-sky-200/80 space-y-1.5"
                   >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    Open Study Module
-                  </button>
-                </li>
-              ))}
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-sm font-semibold text-slate-900">{ref.title}</p>
+                    </div>
+                    <p className="text-xs text-slate-600">{ref.reason}</p>
+                    {ref.studyAction && (
+                      <p className="text-xs text-slate-700">
+                        <strong>Study Action:</strong> {ref.studyAction}
+                      </p>
+                    )}
+                    {ref.selfCheckQuestion && (
+                      <div className="p-2 rounded bg-white border border-slate-200 text-xs space-y-1">
+                        <p className="font-medium text-slate-800">
+                          Self-Check: {ref.selfCheckQuestion}
+                        </p>
+                        {ref.selfCheckAnswer && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAnswerExpandedMap((prev) => ({
+                                  ...prev,
+                                  [ref.topicId]: !prev[ref.topicId],
+                                }))
+                              }
+                              className="text-sky-700 font-semibold hover:underline cursor-pointer"
+                            >
+                              {showAns ? 'Hide Answer' : 'Show Answer'}
+                            </button>
+                            {showAns && (
+                              <p className="mt-1 text-emerald-800 bg-emerald-50/60 p-1.5 rounded border border-emerald-200">
+                                {ref.selfCheckAnswer}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openTopic(ref.topicId)}
+                      className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-900 cursor-pointer no-print"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      Open Study Module
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
@@ -936,6 +1096,147 @@ export const DebriefReportViewer: React.FC<DebriefReportViewerProps> = ({
           </p>
         )}
       </Card>
+
+      {/* AI-Generated Educational Debrief Insights (Distinct from Student & Instructor Records) */}
+      {draft.report.aiAnalysis && (
+        <Card className="p-5 sm:p-6 space-y-4 border-indigo-200/80 bg-indigo-50/20">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+                Educational Reflection Analysis
+              </h3>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                  draft.report.aiAnalysis.source === 'openrouter'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                }`}
+              >
+                {draft.report.aiAnalysis.source === 'openrouter'
+                  ? draft.report.aiAnalysis.statusLabel
+                  : 'Rule-based analysis'}
+              </span>
+              <span className="text-[11px] font-mono text-slate-500">
+                {draft.report.aiAnalysis.model}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <OriginBadge
+                source={draft.report.aiAnalysis.source === 'openrouter' ? 'AI' : 'SYSTEM'}
+              />
+              {onRetryAiAnalysis && (
+                <button
+                  type="button"
+                  disabled={isRetryingAi}
+                  onClick={() => void onRetryAiAnalysis()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer no-print"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isRetryingAi ? 'animate-spin' : ''}`} />
+                  {isRetryingAi ? 'Analysing reflection...' : 'Retry AI Analysis'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {draft.report.aiAnalysis.guardrailNotice && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>{draft.report.aiAnalysis.guardrailNotice}</span>
+            </div>
+          )}
+
+          {draft.report.aiAnalysis.structured && (
+            <div className="space-y-4">
+              {draft.report.aiAnalysis.structured.learning_gaps.length > 0 && (
+                <div>
+                  <p className="text-xs font-bold text-slate-700 mb-2">
+                    Learning Gaps &amp; Confidence
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {draft.report.aiAnalysis.structured.learning_gaps.map((gap, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-lg bg-white border border-slate-200 text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{gap.topic}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium capitalize">
+                            {gap.confidence} confidence
+                          </span>
+                        </div>
+                        <p className="text-slate-700">{gap.difficulty}</p>
+                        <p className="text-slate-500 italic">Evidence: {gap.evidence}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {draft.report.aiAnalysis.structured.recommendations.length > 0 && (
+                <div>
+                  <p className="text-xs font-bold text-slate-700 mb-2">
+                    Educational Study Recommendations
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {draft.report.aiAnalysis.structured.recommendations.map((rec, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-lg bg-white border border-indigo-200/80 text-xs space-y-1"
+                      >
+                        <p className="font-bold text-indigo-950">{rec.topic}</p>
+                        <p className="text-slate-800">{rec.revision_action}</p>
+                        <p className="text-slate-600">
+                          <strong>Why it matters:</strong> {rec.reason}
+                        </p>
+                        <p className="text-slate-600">
+                          <strong>Study activity:</strong> {rec.study_activity}
+                        </p>
+                        <p className="text-sky-800 font-medium">
+                          Self-check: {rec.self_assessment_question}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(draft.report.aiAnalysis.structured.next_flight_preparation.recall_questions.length > 0 ||
+                draft.report.aiAnalysis.structured.next_flight_preparation.instructor_discussion_points.length > 0) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-lg bg-white border border-slate-200 text-xs">
+                    <p className="font-bold text-slate-800 mb-1.5">Quick Recall Questions</p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                      {draft.report.aiAnalysis.structured.next_flight_preparation.recall_questions.map(
+                        (q, idx) => (
+                          <li key={idx}>{q}</li>
+                        )
+                      )}
+                    </ul>
+                  </div>
+                  <div className="p-3 rounded-lg bg-white border border-slate-200 text-xs">
+                    <p className="font-bold text-slate-800 mb-1.5">
+                      Suggested Instructor Discussion Points
+                    </p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                      {draft.report.aiAnalysis.structured.next_flight_preparation.instructor_discussion_points.map(
+                        (pt, idx) => (
+                          <li key={idx}>{pt}</li>
+                        )
+                      )}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500">
+                {draft.report.aiAnalysis.structured.safety_notice}
+              </p>
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Expandable Transcript & Review Audit Trail */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 no-print">

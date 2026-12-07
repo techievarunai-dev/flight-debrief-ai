@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Clock,
   Cpu,
   HelpCircle,
   RefreshCw,
@@ -18,6 +19,12 @@ import { Card, CategoryBadge, formatDisplayDateTime } from './ui';
 
 interface AIRecommendationsPanelProps {
   compact?: boolean;
+}
+
+function formatProviderName(provider: string): string {
+  if (provider === 'openrouter') return 'OpenRouter';
+  if (provider === 'gemini') return 'Gemini';
+  return provider;
 }
 
 export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
@@ -36,6 +43,7 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
 
   const [focusQuestion, setFocusQuestion] = useState('');
   const [flippedMap, setFlippedMap] = useState<Record<string, boolean>>({});
+  const [justGeneratedAi, setJustGeneratedAi] = useState(false);
 
   const approvedDebriefs = useMemo(
     () => activeStudentDebriefs.filter((d) => d.status === 'APPROVED'),
@@ -51,14 +59,21 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
     approvedDebriefs.length > 0 &&
     activeStudentAiRecommendation.fingerprint !== currentFingerprint;
 
-  const isGemini = activeStudentAiRecommendation.source === 'gemini';
+  const isAiGenerated = activeStudentAiRecommendation.source !== 'fallback';
+  const statusReason = activeStudentAiRecommendation.status_reason || '';
+  const isTimeoutState =
+    /timed? out|aborted/i.test(aiError || '') || /timed? out/i.test(statusReason);
 
-  const handleRegenerate = async (e?: React.FormEvent) => {
+  const handleGenerate = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    await generateAiRecommendations({
+    setJustGeneratedAi(false);
+    const res = await generateAiRecommendations({
       force: true,
       focusQuestion: focusQuestion.trim() || undefined,
     });
+    if (res && res.source !== 'fallback' && !res.guardrail_notice) {
+      setJustGeneratedAi(true);
+    }
   };
 
   return (
@@ -69,20 +84,26 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
-                isGemini
+                isAiGenerated
                   ? 'bg-sky-50 text-sky-900 border-sky-300'
                   : 'bg-slate-100 text-slate-800 border-slate-300'
               }`}
             >
-              {isGemini ? (
+              {isAiGenerated ? (
                 <Sparkles className="w-3.5 h-3.5 text-sky-600" />
               ) : (
                 <Cpu className="w-3.5 h-3.5 text-slate-600" />
               )}
-              {isGemini
+              {isAiGenerated
                 ? `AI-Generated (${activeStudentAiRecommendation.model})`
                 : 'Local Rule-Based Fallback'}
             </span>
+
+            {isAiGenerated && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                Provider: {formatProviderName(activeStudentAiRecommendation.provider)}
+              </span>
+            )}
 
             <span className="text-xs text-slate-500">
               Last generated:{' '}
@@ -103,20 +124,49 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
 
         <button
           type="button"
-          onClick={() => void handleRegenerate()}
+          onClick={() => void handleGenerate()}
           disabled={aiLoading}
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-aviation-900 text-white hover:bg-aviation-800 disabled:opacity-60 cursor-pointer shrink-0 self-start"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} />
           {aiLoading
             ? 'Analyzing Approved Debriefs...'
-            : backendStatus.aiConfigured
+            : isAiGenerated
               ? 'Regenerate AI Recommendations'
-              : 'Regenerate Study Recommendations'}
+              : 'Generate AI Recommendations'}
         </button>
       </div>
 
-      {/* Fallback / Guardrail / Error / Stale Notices */}
+      {/* Explicit Loading, Success, Guardrail, Timeout & Fallback States */}
+      {aiLoading && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-center gap-2.5"
+        >
+          <RefreshCw className="w-4 h-4 text-sky-700 animate-spin shrink-0" />
+          <span>
+            Requesting structured study recommendations via{' '}
+            <strong>{formatProviderName(backendStatus.aiProvider)}</strong> (
+            <code>{backendStatus.aiModel}</code>) using anonymized approved debriefs...
+          </span>
+        </div>
+      )}
+
+      {!aiLoading && justGeneratedAi && isAiGenerated && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 flex items-start gap-2.5"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+          <span>
+            <strong>AI Analysis Complete:</strong> Received and validated structured recommendations
+            from <strong>{formatProviderName(activeStudentAiRecommendation.provider)}</strong> (
+            <code>{activeStudentAiRecommendation.model}</code>). Cached for future views to avoid
+            duplicate API calls.
+          </span>
+        </div>
+      )}
+
       {activeStudentAiRecommendation.guardrail_notice && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
           <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -127,18 +177,34 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
         </div>
       )}
 
-      {!isGemini && activeStudentAiRecommendation.status_reason && (
-        <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-700 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+      {!aiLoading && isTimeoutState && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5"
+        >
+          <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <span>
-            <strong>Fallback Active:</strong> {activeStudentAiRecommendation.status_reason}
+            <strong>AI Request Timeout — Rule Fallback Active:</strong>{' '}
+            {aiError || statusReason}
           </span>
         </div>
       )}
 
-      {aiError && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
-          AI Service Notice: {aiError}
+      {!aiLoading && !isAiGenerated && statusReason && !isTimeoutState && (
+        <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-700 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>
+            <strong>Fallback Active (Not AI-Generated):</strong> {statusReason}
+          </span>
+        </div>
+      )}
+
+      {!aiLoading && aiError && !isTimeoutState && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800"
+        >
+          <strong>AI Service Error:</strong> {aiError}
         </div>
       )}
 
@@ -149,7 +215,7 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => void handleRegenerate()}
+            onClick={() => void handleGenerate()}
             className="font-semibold underline cursor-pointer"
           >
             Regenerate Now
@@ -159,7 +225,7 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
 
       {/* Optional Study Focus Question */}
       {!compact && (
-        <form onSubmit={handleRegenerate} className="flex flex-col sm:flex-row gap-2">
+        <form onSubmit={handleGenerate} className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             maxLength={300}
@@ -181,9 +247,18 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
 
       {/* Main Summary */}
       <div className="p-4 rounded-xl bg-aviation-900 text-white">
-        <p className="text-[11px] font-bold uppercase tracking-wider text-sky-300 mb-1">
-          Personalised Educational Summary
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+            {isAiGenerated
+              ? 'AI-Generated Study Synthesis'
+              : 'Rule-Based Study Synthesis (Local Fallback)'}
+          </p>
+          {activeStudentAiRecommendation.recurring_topics.length > 0 && (
+            <span className="text-[11px] text-sky-200/90">
+              Recurring: {activeStudentAiRecommendation.recurring_topics.slice(0, 3).join(' · ')}
+            </span>
+          )}
+        </div>
         <p className="text-sm leading-relaxed text-slate-100">
           {activeStudentAiRecommendation.summary}
         </p>
@@ -204,14 +279,19 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
         )}
       </div>
 
-      {/* Strict Separation: Student Difficulties vs Instructor Observations */}
+      {/* Strict Separation: Student Reflections vs Instructor Observations */}
       {!compact && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="p-4 rounded-xl bg-sky-50/50 border border-sky-200">
-            <p className="text-xs font-bold text-sky-950 flex items-center gap-1.5 mb-2">
-              <User className="w-3.5 h-3.5 text-sky-700" />
-              Student-Reported Difficulties
-            </p>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <p className="text-xs font-bold text-sky-950 flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-sky-700" />
+                Student-Reported Difficulties
+              </p>
+              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                Student Reflection
+              </span>
+            </div>
             {activeStudentAiRecommendation.student_reported_difficulties.length === 0 ? (
               <p className="text-xs text-slate-500 italic">
                 No student-reported difficulties in approved debriefs.
@@ -228,10 +308,15 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
           </div>
 
           <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200">
-            <p className="text-xs font-bold text-emerald-950 flex items-center gap-1.5 mb-2">
-              <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
-              Instructor-Confirmed Observations
-            </p>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <p className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+                Instructor-Confirmed Observations
+              </p>
+              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                Instructor Review
+              </span>
+            </div>
             {activeStudentAiRecommendation.instructor_confirmed_observations.length === 0 ? (
               <p className="text-xs text-slate-500 italic">
                 No instructor observations recorded across approved debriefs yet.
@@ -252,9 +337,16 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
       {/* Recommended Revision Topics + Mini Flashcards */}
       {activeStudentAiRecommendation.recommended_revision_topics.length > 0 && (
         <div className="space-y-3">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Recommended Revision Topics &amp; Study Priorities
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              {isAiGenerated
+                ? 'AI-Suggested Revision Topics & Short Study Notes'
+                : 'Rule-Matched Revision Topics & Study Priorities'}
+            </p>
+            <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+              {isAiGenerated ? 'AI Suggestion' : 'Local Fallback Suggestion'}
+            </span>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {activeStudentAiRecommendation.recommended_revision_topics
               .slice(0, compact ? 2 : 4)
@@ -337,7 +429,9 @@ export const AIRecommendationsPanel: React.FC<AIRecommendationsPanelProps> = ({
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
             <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
               <HelpCircle className="w-4 h-4 text-sky-600" />
-              Suggested Pre-Briefing Recall Questions
+              {isAiGenerated
+                ? 'AI-Suggested Pre-Briefing Recall Questions'
+                : 'Suggested Pre-Briefing Recall Questions'}
             </p>
             <ul className="space-y-1.5 text-xs text-slate-700 list-disc pl-5">
               {activeStudentAiRecommendation.suggested_recall_questions.map((q, idx) => (

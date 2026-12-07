@@ -1,4 +1,3 @@
-import { STUDY_TOPICS } from '../data/studyTopics';
 import {
   AttributedItem,
   ConversationTurn,
@@ -9,6 +8,15 @@ import {
   SuggestedTopicRef,
   SupportedLanguage,
 } from '../types';
+import {
+  buildEvidencedGaps,
+  buildRecommendationsForGaps,
+  classifyStatement,
+  detectCategoriesInStatements,
+  normaliseTranscriptTurn,
+  processTranscriptPipeline,
+  segmentStatements,
+} from './nlpPipeline';
 
 const CATEGORY_KEYWORDS: Record<LearningCategory, string[]> = {
   'Air Navigation': [
@@ -173,105 +181,14 @@ const CATEGORY_KEYWORDS: Record<LearningCategory, string[]> = {
     'విధానం',
   ],
   'Aircraft Handling': [
-    'landing',
-    'flare',
-    'roundout',
-    'touchdown',
-    'bounce',
-    'bounced',
-    'balloon',
-    'ballooned',
-    'steep turn',
-    'bank',
-    'pitch',
-    'trim',
-    'airspeed',
-    'speed',
-    'stall',
-    'slow flight',
-    'rudder',
-    'aileron',
-    'yoke',
-    'control',
-    'coordination',
-    'slip',
-    'skid',
-    'climb',
-    'descent',
-    'altitude',
-    'centerline',
-    'centreline',
-    'wing-low',
-    'crab',
-    'glidepath',
-    'throttle',
-    'flap',
-    'rollout',
-    'लैंडिंग',
-    'नियंत्रण',
-    'தரையிறக்கம்',
-    'கட்டுப்பாடு',
-    'ల్యాండింగ్',
+    'landing', 'flare', 'roundout', 'touchdown', 'bounce', 'bounced', 'balloon',
+    'ballooned', 'steep turn', 'bank', 'pitch', 'trim', 'airspeed', 'speed',
+    'stall', 'slow flight', 'rudder', 'aileron', 'yoke', 'control', 'coordination',
+    'slip', 'skid', 'climb', 'descent', 'altitude', 'centerline', 'centreline',
+    'wing-low', 'crab', 'glidepath', 'throttle', 'flap', 'rollout',
+    'लैंडिंग', 'नियंत्रण', 'தரையிறக்கம்', 'கட்டுப்பாடு', 'ల్యాండింగ్',
   ],
 };
-
-const DIFFICULTY_PATTERNS: RegExp[] = [
-  /\bstruggl(e|ed|ing)\b/i,
-  /\b(hard|harder|hardest|difficult|difficulties|difficulty|tough|tricky)\b/i,
-  /\bconfus(ed|ing|ion)\b/i,
-  /\b(forgot|forget|forgotten)\b/i,
-  /\bmiss(ed|ing)\b/i,
-  /\b(late|delayed|behind the aircraft|behind the airplane)\b/i,
-  /\b(bounc(e|ed|ing)|balloon(ed|ing)?|float(ed|ing)?|overshoot|overshot|undershoot)\b/i,
-  /\b(drift(ed|ing)?|unstable|uncoordinated|skidd(ed|ing)|slipp(ed|ing))\b/i,
-  /\b(issues?|problems?|errors?|mistakes?|troubles?|weak(?:ness(?:es)?)?|challeng(?:e|es|ing))\b/i,
-  /\b(mixed up|wrong|incorrect|opposite|reciprocal)\b/i,
-  /\b(couldn't|could not|didn't|did not|wasn't|was not|weren't|failed to)\b/i,
-  /\b(nervous|flustered|rush(ed|ing)?|overwhelm(ed|ing)?|overload)\b/i,
-  /\b(lost\s+\d+|lost altitude|lost track|reverse sensing|off track|too high|too fast|too slow|too low|slightly fast|slightly high)\b/i,
-  /\b(needed? extra (effort|focus|time|work)|took (extra|more|some) (effort|time)|need to improve|needs work)\b/i,
-  /(मुश्किल|कठिन|भूल|गलती|दिक्कत)/,
-  /(கடினம்|மறந்து|தவறு)/,
-  /(కష్టం|మర్చిపోయాను|తప్పు)/,
-];
-
-const NEGATED_DIFFICULTY_PATTERNS: RegExp[] = [
-  /\bno\s+(problem|problems|issue|issues|difficulty|difficulties|trouble|mistake|mistakes)\b/i,
-  /\bwithout\s+(any\s+)?(problem|issue|difficulty|trouble)\b/i,
-  /\bnot\s+(difficult|hard|bad|confusing|an issue)\b/i,
-  /\bnothing\s+(went wrong|was difficult|was hard)\b/i,
-];
-
-const POSITIVE_PATTERNS: RegExp[] = [
-  /\b(went well|felt good|felt great|felt confident|felt steady|felt comfortable|felt smooth)\b/i,
-  /\b(confident|smooth|smoother|smoothest|good|great|accurate|accurately|steady|comfortable|controlled|clean|cleanly)\b/i,
-  /\b(improv(ed|ing|ement)|better|stable|consistent|reliabl(e|y)|on speed|on centerline|on centreline|punctual|prompt)\b/i,
-  /\b(nailed|handled well|kept up|managed well|sorted|under control)\b/i,
-  /(अच्छा|बढ़िया|आत्मविश्वास|सही)/,
-  /(நன்றாக|நம்பிக்கை|சிறப்பாக)/,
-  /(బాగా|నమ్మకం|మంచిగా)/,
-];
-
-const NEGATED_POSITIVE_PATTERNS: RegExp[] = [
-  /\bnot\s+(smooth|good|great|confident|steady|clean|accurate|comfortable|easy|stable)\b/i,
-  /\bwasn't\s+(smooth|good|confident|steady|clean|stable)\b/i,
-  /\bcould\s+(be|have been)\s+(better|smoother|cleaner)\b/i,
-];
-
-const INSTRUCTOR_PATTERNS: RegExp[] = [
-  /\b(instructor|fi|capt\.?|captain|sir|ma'am|madam)\b/i,
-  /\b(told me|advised|pointed out|remarked|debriefed|suggested|corrected|warned|praised|commented|said i|asked me to)\b/i,
-  /(प्रशिक्षक|सर|मैडम)/,
-  /(பயிற்றுநர்|ஆசிரியர்)/,
-  /(ఇన్‌స్ట్రక్టర్|గురువు)/,
-];
-
-const REVISION_PATTERNS: RegExp[] = [
-  /\b(revise|revision|study|review|read up|brush up|practice|practise|prepare|next flight|next lesson|next sortie|focus on|work on)\b/i,
-  /(दोहराना|पढ़ना|अभ्यास)/,
-  /(திருப்பிப் பார்க்க|படிக்க|பயிற்சி)/,
-  /(పునశ్చరణ|చదవాలి|అభ్యాసం)/,
-];
 
 const EXERCISE_PATTERNS: RegExp[] = [
   /circuits?(?: and (?:crosswind )?landings?)?/gi,
@@ -456,47 +373,30 @@ export function detectCategoriesInText(text: string): LearningCategory[] {
   return scores.map((s) => s.category);
 }
 
-function splitIntoClauses(text: string): string[] {
-  return text
-    .split(/(?<=[.!?।])\s+|;\s+|\s+(?:but|however|although|though|yet)\s+/i)
-    .map((c) => c.trim())
-    .filter((c) => c.length >= 3);
-}
-
-function matchesAny(text: string, patterns: RegExp[]): boolean {
-  return patterns.some((p) => p.test(text));
-}
-
 export function analyzeStudentTurn(text: string): {
   categories: LearningCategory[];
   signals: ExtractedTurnSignals;
 } {
-  const categories = detectCategoriesInText(text);
-  const clauses = splitIntoClauses(text);
+  const { cleaned } = normaliseTranscriptTurn(text);
+  const categories = detectCategoriesInStatements(cleaned);
+  const statements = segmentStatements(cleaned);
 
   const positives: string[] = [];
   const difficulties: string[] = [];
   const instructorMentions: string[] = [];
   const revisionIntents: string[] = [];
 
-  for (const clause of clauses) {
-    const hasNegDiff = matchesAny(clause, NEGATED_DIFFICULTY_PATTERNS);
-    const hasDiff = !hasNegDiff && matchesAny(clause, DIFFICULTY_PATTERNS);
-    const hasNegPos = matchesAny(clause, NEGATED_POSITIVE_PATTERNS);
-    const hasPos = !hasNegPos && matchesAny(clause, POSITIVE_PATTERNS);
-    const hasInstructor = matchesAny(clause, INSTRUCTOR_PATTERNS);
-    const hasRevision = matchesAny(clause, REVISION_PATTERNS);
-
-    if (hasInstructor) {
-      instructorMentions.push(clause);
-    }
-    if (hasDiff || hasNegPos) {
-      difficulties.push(clause);
-    } else if (hasPos || hasNegDiff) {
-      positives.push(clause);
-    }
-    if (hasRevision) {
-      revisionIntents.push(clause);
+  for (const st of statements) {
+    const classified = classifyStatement(st, 'preview', 0, text);
+    if (classified.label === 'OFF_TOPIC') continue;
+    if (classified.label === 'INSTRUCTOR_FEEDBACK') {
+      instructorMentions.push(classified.text);
+    } else if (classified.label === 'DIFFICULTY' || classified.label === 'SAFETY_FLAG') {
+      difficulties.push(classified.text);
+    } else if (classified.label === 'STRENGTH') {
+      positives.push(classified.text);
+    } else if (classified.label === 'ACTION_INTENT') {
+      revisionIntents.push(classified.text);
     }
   }
 
@@ -557,25 +457,30 @@ export function generateNextCompanionReply(
     transcript.filter((t) => t.speaker === 'AI' && t.questionId).map((t) => t.questionId!)
   );
 
-  const studentTurns = transcript.filter((t) => t.speaker === 'STUDENT');
+  const pipeline = processTranscriptPipeline(transcript);
+  const studentTurns = pipeline.normalisedTurns.map((n) => n.turn);
   const latestTurn = studentTurns[studentTurns.length - 1];
 
+  const difficultyCategories = new Set<LearningCategory>();
   const allCategories = new Set<LearningCategory>();
   let totalPositives = 0;
   let totalDifficulties = 0;
   let totalInstructor = 0;
   let totalRevision = 0;
 
-  for (const turn of studentTurns) {
-    const analysis = analyzeStudentTurn(turn.text);
-    for (const c of analysis.categories) allCategories.add(c);
-    totalPositives += analysis.signals.positives.length;
-    totalDifficulties += analysis.signals.difficulties.length;
-    totalInstructor += analysis.signals.instructorMentions.length;
-    totalRevision += analysis.signals.revisionIntents.length;
+  for (const st of pipeline.classifiedStatements) {
+    if (st.label === 'OFF_TOPIC') continue;
+    for (const c of st.categories) allCategories.add(c);
+    if (st.label === 'STRENGTH') totalPositives += 1;
+    if (st.label === 'DIFFICULTY' || st.label === 'SAFETY_FLAG') {
+      totalDifficulties += 1;
+      for (const c of st.categories) difficultyCategories.add(c);
+    }
+    if (st.label === 'INSTRUCTOR_FEEDBACK') totalInstructor += 1;
+    if (st.label === 'ACTION_INTENT') totalRevision += 1;
   }
 
-  // Build honest acknowledgement anchored only in what the student actually mentioned
+  // Build honest acknowledgement anchored only in what the student actually discussed
   const latestAnalysis = latestTurn ? analyzeStudentTurn(latestTurn.text) : null;
   const latestCats = latestAnalysis?.categories ?? [];
   const ack =
@@ -587,10 +492,46 @@ export function generateNextCompanionReply(
       ? `${enStrings.ackPrefix} ${latestCats.slice(0, 2).join(' & ')}.`
       : enStrings.ackGeneric;
 
-  // 1. Contextual category follow-up if the latest turn introduced/highlighted an unclarified category
+  // Stage G early exit: student indicated they are finished / nothing more to add
+  if (pipeline.wantsFinishIntent) {
+    return {
+      questionId: 'wrap-up',
+      text: `${ack} ${strings.wrapUp}`,
+      englishSubtitle: language !== 'en-IN' ? `${ackEn} ${enStrings.wrapUp}` : undefined,
+    };
+  }
+
+  // Stage B: Vague difficulty needs concrete detail
+  const needsDetailTurn = pipeline.classifiedStatements.find((s) => s.needsClarification);
+  if (
+    needsDetailTurn &&
+    !askedIds.has('clarify-detail') &&
+    !pipeline.alreadyAnsweredIntent &&
+    studentTurns.length < 7
+  ) {
+    const isIntercept = /\b(vor|radial|intercept|obs|cdi)\b/i.test(
+      `${setupExercise} ${studentTurns.map((t) => t.text).join(' ')}`
+    );
+    const qEn = isIntercept
+      ? 'What exactly happened when you tried the intercept?'
+      : 'What specifically was difficult during that part?';
+    return {
+      questionId: 'clarify-detail',
+      text: language === 'en-IN' ? qEn : `${ack} ${qEn}`,
+      englishSubtitle: language !== 'en-IN' ? qEn : undefined,
+    };
+  }
+
+  // Stage B2: If latest turn introduced an unclarified specific difficulty category (except Aircraft Handling which gets the dedicated contributing-factors landing prompt), ask its category follow-up
   for (const cat of latestCats) {
+    if (cat === 'Aircraft Handling') continue;
     const qId = getClarifyQuestionId(cat);
-    if (!askedIds.has(qId) && studentTurns.length < 6) {
+    if (
+      difficultyCategories.has(cat) &&
+      !askedIds.has(qId) &&
+      !pipeline.alreadyAnsweredIntent &&
+      studentTurns.length < 7
+    ) {
       const qText = getClarifyQuestionText(cat, language);
       const qTextEn = getClarifyQuestionText(cat, 'en-IN');
       return {
@@ -601,8 +542,64 @@ export function generateNextCompanionReply(
     }
   }
 
-  // 2. Missing core reflection dimensions (no repeated questions)
-  const setupCats = detectCategoriesInText(setupExercise);
+  // Stage C: Student reported difficulty — ask what they think contributed before moving on
+  if (
+    totalDifficulties > 0 &&
+    pipeline.suspectedFactors.length === 0 &&
+    !askedIds.has('clarify-factors') &&
+    !pipeline.alreadyAnsweredIntent &&
+    studentTurns.length < 7
+  ) {
+    const allText = `${setupExercise} ${studentTurns.map((t) => t.text).join(' ')}`;
+    const focusArea = /\b(landing|flare|roundout|touchdown|bounced|crosswind|circuit)\b/i.test(allText)
+      ? 'landing'
+      : /\b(vor|radial|intercept|nav|diversion)\b/i.test(allText)
+      ? 'navigation'
+      : 'flight';
+    const qEn = `Let's focus on the ${focusArea} experience. What do you think contributed to the difficulty?`;
+    return {
+      questionId: 'clarify-factors',
+      text: `${ack} ${qEn}`,
+      englishSubtitle: language !== 'en-IN' ? `${ackEn} ${qEn}` : undefined,
+    };
+  }
+
+  // Stage D: Instructor feedback recall (vague mention OR not yet shared)
+  if (
+    (pipeline.hasVagueInstructorMention || totalInstructor === 0) &&
+    !askedIds.has('core-instructor') &&
+    !pipeline.alreadyAnsweredIntent &&
+    studentTurns.length < 7
+  ) {
+    const qEn = pipeline.hasVagueInstructorMention
+      ? 'What did your instructor tell you about this?'
+      : 'What feedback did your instructor give you about this?';
+    return {
+      questionId: 'core-instructor',
+      text: language === 'en-IN' ? `${ack} ${qEn}` : `${ack} ${strings.coreInstructor}`,
+      englishSubtitle: language !== 'en-IN' ? `${ackEn} ${qEn}` : undefined,
+    };
+  }
+
+  // Stage E: Revision goals / action intent (never repeat if already answered)
+  if (
+    totalRevision === 0 &&
+    !askedIds.has('core-revision') &&
+    !pipeline.alreadyAnsweredIntent &&
+    studentTurns.length < 7
+  ) {
+    const qEn =
+      totalInstructor > 0
+        ? "Is there anything about that feedback you'd like to understand or revise before your next lesson?"
+        : enStrings.coreRevision;
+    return {
+      questionId: 'core-revision',
+      text: language === 'en-IN' ? `${ack} ${qEn}` : `${ack} ${strings.coreRevision}`,
+      englishSubtitle: language !== 'en-IN' ? `${ackEn} ${qEn}` : undefined,
+    };
+  }
+
+  // Stage F: Missing core dimensions & clarify ONLY categories with reported DIFFICULTY (never jump mechanically into neutral Meteorology)
   const candidateCoreQuestions: {
     id: string;
     needed: boolean;
@@ -621,33 +618,9 @@ export function generateNextCompanionReply(
       text: strings.coreConfident,
       enText: enStrings.coreConfident,
     },
-    {
-      id: 'core-procedures',
-      needed: !allCategories.has('Flight Procedures') && setupCats.includes('Flight Procedures'),
-      text: strings.coreProcedures,
-      enText: enStrings.coreProcedures,
-    },
-    {
-      id: 'core-navigation',
-      needed: !allCategories.has('Air Navigation') && setupCats.includes('Air Navigation'),
-      text: strings.coreNavigation,
-      enText: enStrings.coreNavigation,
-    },
-    {
-      id: 'core-instructor',
-      needed: totalInstructor === 0,
-      text: strings.coreInstructor,
-      enText: enStrings.coreInstructor,
-    },
-    {
-      id: 'core-revision',
-      needed: totalRevision === 0,
-      text: strings.coreRevision,
-      enText: enStrings.coreRevision,
-    },
   ];
 
-  if (studentTurns.length < 6) {
+  if (studentTurns.length < 7 && !pipeline.alreadyAnsweredIntent) {
     for (const q of candidateCoreQuestions) {
       if (q.needed && !askedIds.has(q.id)) {
         return {
@@ -658,8 +631,7 @@ export function generateNextCompanionReply(
       }
     }
 
-    // Fallback: clarify any unclarified detected category before wrapping up
-    for (const cat of allCategories) {
+    for (const cat of difficultyCategories) {
       const qId = getClarifyQuestionId(cat);
       if (!askedIds.has(qId)) {
         const qText = getClarifyQuestionText(cat, language);
@@ -673,63 +645,12 @@ export function generateNextCompanionReply(
     }
   }
 
+  // Stage G: Concise wrap-up summary + ask for additions/corrections
   return {
     questionId: 'wrap-up',
     text: `${ack} ${strings.wrapUp}`,
     englishSubtitle: language !== 'en-IN' ? `${ackEn} ${enStrings.wrapUp}` : undefined,
   };
-}
-
-function matchTopicsToStudentInput(
-  difficultiesText: string,
-  allStudentText: string,
-  categoriesDetected: LearningCategory[],
-  setupExercise: string
-): SuggestedTopicRef[] {
-  const difficultyLower = difficultiesText.toLowerCase();
-  const fullLower = `${setupExercise} ${allStudentText}`.toLowerCase();
-
-  const scored = STUDY_TOPICS.map((topic) => {
-    let score = 0;
-    const matchedInDiff: string[] = [];
-    const matchedInFull: string[] = [];
-
-    for (const kw of topic.keywords) {
-      if (difficultyLower.includes(kw.toLowerCase())) {
-        score += 4;
-        matchedInDiff.push(kw);
-      } else if (fullLower.includes(kw.toLowerCase())) {
-        score += 2;
-        matchedInFull.push(kw);
-      }
-    }
-
-    if (categoriesDetected.includes(topic.category)) {
-      score += 1;
-    }
-
-    return { topic, score, matchedInDiff, matchedInFull };
-  })
-    .filter((entry) => entry.score >= 2)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 3);
-
-  return scored.map(({ topic, matchedInDiff, matchedInFull }) => {
-    const reason =
-      matchedInDiff.length > 0
-        ? `Suggested because student reflection mentioned "${matchedInDiff.slice(0, 2).join(', ')}" as a challenge.`
-        : matchedInFull.length > 0
-          ? `Suggested because flight debrief covered "${matchedInFull.slice(0, 2).join(', ')}".`
-          : `Suggested from ${topic.category} focus in this sortie.`;
-
-    return {
-      topicId: topic.id,
-      title: topic.title,
-      category: topic.category,
-      reason,
-      source: 'SYSTEM',
-    };
-  });
 }
 
 function extractAdditionalExercises(setupExercise: string, studentText: string): string[] {
@@ -763,60 +684,80 @@ export function generateStructuredReport(params: {
   report: DebriefReport;
   mainCategory: LearningCategory;
   categoriesMentioned: LearningCategory[];
+  safetyFlagged: boolean;
 } {
   const { exercise, transcript, existingStudentNotes = '' } = params;
 
-  const studentTurnsWithIndex = transcript
-    .map((t, index) => ({ turn: t, turnNumber: index + 1 }))
-    .filter((item) => item.turn.speaker === 'STUDENT');
-
+  const pipeline = processTranscriptPipeline(transcript);
   const whatWentWell: AttributedItem[] = [];
   const difficultiesExperienced: AttributedItem[] = [];
+  const seenWellTexts = new Set<string>();
+  const seenDiffTexts = new Set<string>();
   const instructorRecalls: string[] = [];
+  const seenInstructorTexts = new Set<string>();
   const categoryFrequency = new Map<LearningCategory, number>();
 
-  for (const cat of detectCategoriesInText(exercise)) {
-    categoryFrequency.set(cat, (categoryFrequency.get(cat) ?? 0) + 1);
+  for (const st of pipeline.classifiedStatements) {
+    if (st.label === 'OFF_TOPIC' || st.label === 'EMOTIONAL_REFLECTION') continue;
+    const primaryCat = st.categories[0] ?? 'Aircraft Handling';
+    const normKey = st.text.trim().toLowerCase();
+
+    if (st.label === 'STRENGTH') {
+      if (seenWellTexts.has(normKey)) continue;
+      seenWellTexts.add(normKey);
+      st.categories.forEach((c) => categoryFrequency.set(c, (categoryFrequency.get(c) ?? 0) + 2));
+      whatWentWell.push({
+        id: `ww-${st.turnId}-${whatWentWell.length + 1}`,
+        text: st.text,
+        cleanedText: st.text,
+        rawText: st.rawText,
+        source: 'STUDENT',
+        sourceTurnId: st.turnId,
+        sourceTurnNumber: st.turnNumber,
+        category: primaryCat,
+      });
+    } else if (st.label === 'DIFFICULTY') {
+      if (seenDiffTexts.has(normKey)) continue;
+      seenDiffTexts.add(normKey);
+      st.categories.forEach((c, idx) =>
+        categoryFrequency.set(c, (categoryFrequency.get(c) ?? 0) + (idx === 0 ? 3 : 2))
+      );
+      difficultiesExperienced.push({
+        id: `df-${st.turnId}-${difficultiesExperienced.length + 1}`,
+        text: st.text,
+        cleanedText: st.text,
+        rawText: st.rawText,
+        source: 'STUDENT',
+        sourceTurnId: st.turnId,
+        sourceTurnNumber: st.turnNumber,
+        category: primaryCat,
+        needsClarification: st.needsClarification,
+      });
+    } else if (st.label === 'INSTRUCTOR_FEEDBACK') {
+      if (seenInstructorTexts.has(normKey)) continue;
+      seenInstructorTexts.add(normKey);
+      st.categories.forEach((c) => categoryFrequency.set(c, (categoryFrequency.get(c) ?? 0) + 1));
+      instructorRecalls.push(`Turn #${st.turnNumber} (Unverified student recall): "${st.text}"`);
+    } else if (st.label === 'SAFETY_FLAG') {
+      if (seenDiffTexts.has(normKey)) continue;
+      seenDiffTexts.add(normKey);
+      st.categories.forEach((c) => categoryFrequency.set(c, (categoryFrequency.get(c) ?? 0) + 2));
+      difficultiesExperienced.push({
+        id: `df-${st.turnId}-${difficultiesExperienced.length + 1}`,
+        text: st.text,
+        cleanedText: st.text,
+        rawText: st.rawText,
+        source: 'STUDENT',
+        sourceTurnId: st.turnId,
+        sourceTurnNumber: st.turnNumber,
+        category: primaryCat,
+      });
+    }
   }
 
-  const allStudentText = studentTurnsWithIndex.map((s) => s.turn.text).join(' ');
-
-  for (const { turn, turnNumber } of studentTurnsWithIndex) {
-    const analysis = analyzeStudentTurn(turn.text);
-    const primaryTurnCat = analysis.categories[0] ?? detectCategoriesInText(exercise)[0] ?? 'Aircraft Handling';
-
-    for (const c of analysis.categories) {
-      categoryFrequency.set(c, (categoryFrequency.get(c) ?? 0) + 2);
-    }
-
-    for (const pos of analysis.signals.positives) {
-      const clauseCat = detectCategoriesInText(pos)[0] ?? primaryTurnCat;
-      whatWentWell.push({
-        id: `ww-${turn.id}-${whatWentWell.length + 1}`,
-        text: pos,
-        source: 'STUDENT',
-        sourceTurnId: turn.id,
-        sourceTurnNumber: turnNumber,
-        category: clauseCat,
-      });
-    }
-
-    for (const diff of analysis.signals.difficulties) {
-      const clauseCat = detectCategoriesInText(diff)[0] ?? primaryTurnCat;
-      categoryFrequency.set(clauseCat, (categoryFrequency.get(clauseCat) ?? 0) + 2);
-      difficultiesExperienced.push({
-        id: `df-${turn.id}-${difficultiesExperienced.length + 1}`,
-        text: diff,
-        source: 'STUDENT',
-        sourceTurnId: turn.id,
-        sourceTurnNumber: turnNumber,
-        category: clauseCat,
-      });
-    }
-
-    for (const instNote of analysis.signals.instructorMentions) {
-      instructorRecalls.push(`Turn #${turnNumber}: "${instNote}"`);
-    }
+  // Use exercise title strictly as +1 tiebreaker for primary category label (never for topic gap matching)
+  for (const cat of detectCategoriesInText(exercise)) {
+    categoryFrequency.set(cat, (categoryFrequency.get(cat) ?? 0) + 1);
   }
 
   const sortedCategories = Array.from(categoryFrequency.entries())
@@ -827,18 +768,23 @@ export function generateStructuredReport(params: {
   const categoriesMentioned: LearningCategory[] =
     sortedCategories.length > 0 ? sortedCategories : [mainCategory];
 
-  const exercisesPractised = extractAdditionalExercises(exercise, allStudentText);
+  const allCleanedStudentText = pipeline.normalisedTurns.map((n) => n.norm.cleaned).join(' ');
+  const exercisesPractised = extractAdditionalExercises(exercise, allCleanedStudentText);
 
-  // Honest summary strictly derived from student inputs
+  // Honest summary strictly derived from validated student strengths & difficulties
   const summaryParts: string[] = [];
-  if (studentTurnsWithIndex.length === 0) {
+  if (pipeline.normalisedTurns.length === 0) {
     summaryParts.push(
       `Debrief session created for "${exercise}". No spoken or written student reflection was entered yet.`
     );
   } else {
-    summaryParts.push(`Student reflected on ${exercise} across ${studentTurnsWithIndex.length} response(s).`);
+    summaryParts.push(
+      `Student reflected on ${exercise} across ${pipeline.normalisedTurns.length} response(s).`
+    );
     if (whatWentWell.length > 0) {
-      summaryParts.push(`Reported strengths included: ${whatWentWell.map((w) => w.text).slice(0, 2).join('; ')}.`);
+      summaryParts.push(
+        `Reported strengths included: ${whatWentWell.map((w) => w.text).slice(0, 2).join('; ')}.`
+      );
     }
     if (difficultiesExperienced.length > 0) {
       summaryParts.push(
@@ -849,47 +795,63 @@ export function generateStructuredReport(params: {
     }
   }
 
-  const difficultiesJoined = difficultiesExperienced.map((d) => d.text).join(' ');
-  const conceptsToRevise = matchTopicsToStudentInput(
-    difficultiesJoined,
-    allStudentText,
-    categoriesMentioned,
-    exercise
-  );
+  // Build evidenced gaps & recommendations strictly from student statements (never exercise title!)
+  const evidencedGaps = buildEvidencedGaps(pipeline.classifiedStatements);
+  const conceptsToRevise: SuggestedTopicRef[] = buildRecommendationsForGaps(evidencedGaps);
 
-  // Build transparent rule-based potential learning gaps
   const potentialLearningGaps: AttributedItem[] = [];
-  const gapCategoriesSeen = new Set<LearningCategory>();
-
-  for (const diff of difficultiesExperienced) {
-    const cat = diff.category ?? mainCategory;
-    if (!gapCategoriesSeen.has(cat)) {
-      gapCategoriesSeen.add(cat);
-      potentialLearningGaps.push({
-        id: `lg-${potentialLearningGaps.length + 1}`,
-        text: `${cat}: student reported "${diff.text}" (Turn #${diff.sourceTurnNumber ?? '?'}). Review underlying principles before next flight.`,
-        source: 'SYSTEM',
-        category: cat,
-      });
-    }
+  if (pipeline.safetyFlagged) {
+    potentialLearningGaps.push({
+      id: 'lg-safety-flag',
+      text: 'Safety / occurrence note mentioned in student reflection — flagged for instructor attention.',
+      source: 'SYSTEM',
+      category: mainCategory,
+      confidence: 'high',
+    });
   }
 
-  // System-generated next-lesson preparation suggestions tied to matched topics
+  for (const gap of evidencedGaps) {
+    const turnList = gap.quotedStatements.map((q) => `Turn #${q.turnNumber}`).join(', ');
+    const leadQuote = gap.quotedStatements[0]?.text ?? '';
+    const leadTurn = gap.quotedStatements[0]?.turnNumber;
+    potentialLearningGaps.push({
+      id: `lg-${potentialLearningGaps.length + 1}`,
+      text: gap.needsClarification
+        ? `${gap.category} — Needs clarification: "${leadQuote}" (${turnList}).`
+        : `${gap.topicLabel} (${gap.category}, ${gap.confidence} confidence — ${turnList}): "${leadQuote}"`,
+      cleanedText: leadQuote,
+      sourceTurnNumber: leadTurn,
+      topicLabel: gap.topicLabel,
+      explanation: gap.explanation,
+      source: 'SYSTEM',
+      category: gap.category,
+      confidence: gap.confidence,
+      needsClarification: gap.needsClarification,
+    });
+  }
+
   const nextLessonSuggestions: AttributedItem[] = conceptsToRevise.map((topicRef, idx) => ({
     id: `nl-${idx + 1}`,
-    text: `Review "${topicRef.title}" (${topicRef.category}) and practise key flashcards prior to pre-flight briefing.`,
+    text: `Review "${topicRef.title}" (${topicRef.category}) and complete its self-check questions before next flight.`,
     source: 'SYSTEM',
     category: topicRef.category,
   }));
 
-  if (nextLessonSuggestions.length === 0 && studentTurnsWithIndex.length > 0) {
+  if (pipeline.hasOperationalQuestion) {
     nextLessonSuggestions.push({
-      id: 'nl-default',
-      text: `Confirm pre-flight study checklist for ${mainCategory} with your instructor before the next sortie.`,
+      id: 'nl-operational-refusal',
+      text: 'Operational/emergency questions cannot be answered by this companion — discuss directly with your flight instructor and approved aircraft manuals.',
       source: 'SYSTEM',
       category: mainCategory,
     });
   }
+
+  const suspectedFactors = Array.from(
+    new Set(pipeline.suspectedFactors.map((s) => `${s.text} (Turn #${s.turnNumber})`))
+  );
+  const emotionalReflections = Array.from(
+    new Set(pipeline.emotionalReflections.map((s) => `${s.text} (Turn #${s.turnNumber})`))
+  );
 
   return {
     report: {
@@ -902,8 +864,12 @@ export function generateStructuredReport(params: {
       conceptsToRevise,
       nextLessonSuggestions,
       studentOwnNotes: existingStudentNotes,
+      suspectedFactors,
+      emotionalReflections,
+      studentResponseCount: pipeline.studentResponseCount,
     },
     mainCategory,
     categoriesMentioned,
+    safetyFlagged: pipeline.safetyFlagged,
   };
 }

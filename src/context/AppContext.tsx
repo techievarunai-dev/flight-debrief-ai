@@ -453,24 +453,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           focusQuestion: options?.focusQuestion,
         });
         setAiRecommendations((prev) => ({ ...prev, [sid]: recommendation }));
+        const isLiveAi = recommendation.source !== 'fallback';
         pushToast({
-          type: recommendation.source === 'gemini' ? 'success' : 'info',
-          title:
-            recommendation.source === 'gemini'
-              ? 'AI recommendations generated'
-              : 'Rule-based fallback generated',
-          description:
-            recommendation.guardrail_notice
-              ? 'Educational safety guardrail triggered.'
-              : recommendation.source === 'gemini'
-                ? `Analyzed ${recommendation.supporting_debrief_ids.length} approved debrief(s) with ${recommendation.model}.`
-                : recommendation.status_reason,
+          type: isLiveAi ? 'success' : 'info',
+          title: isLiveAi
+            ? 'AI recommendations generated'
+            : 'Rule-based fallback generated',
+          description: recommendation.guardrail_notice
+            ? 'Educational safety guardrail triggered.'
+            : isLiveAi
+              ? `Analyzed ${recommendation.supporting_debrief_ids.length} approved debrief(s) with ${recommendation.provider} (${recommendation.model}).`
+              : recommendation.status_reason,
         });
         return recommendation;
       } catch (err) {
         const approved = activeStudentDebriefs.filter((d) => d.status === 'APPROVED');
-        const msg =
-          err instanceof Error
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
+        const msg = isTimeout
+          ? 'AI request timed out before the provider responded.'
+          : err instanceof Error
             ? err.message
             : 'Unable to reach AI recommendation endpoint.';
         setAiError(msg);

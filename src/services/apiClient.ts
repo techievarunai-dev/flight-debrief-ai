@@ -1,12 +1,17 @@
 import {
   AIRecommendationResult,
+  AITestConnectionResult,
   AppDatabaseSnapshot,
   BackendHealthInfo,
+  ConversationTurn,
+  DebriefAIAnalysisMeta,
   FlightDebrief,
   InstructorProfile,
   StudentProfile,
   StudentStudyProgress,
+  SupportedLanguage,
 } from '../types';
+import { setConfiguredTtsMode } from './speechService';
 
 export interface SharedStateResponse {
   mode: 'supabase' | 'local-file';
@@ -50,8 +55,12 @@ async function requestJson<T>(
 }
 
 export const apiClient = {
-  fetchHealth(): Promise<BackendHealthInfo> {
-    return requestJson<BackendHealthInfo>('/api/health', { method: 'GET' }, 5000);
+  async fetchHealth(): Promise<BackendHealthInfo> {
+    const info = await requestJson<BackendHealthInfo>('/api/health', { method: 'GET' }, 5000);
+    if (info.tts?.mode) {
+      setConfiguredTtsMode(info.tts.mode);
+    }
+    return info;
   },
 
   fetchSharedState(): Promise<SharedStateResponse> {
@@ -133,7 +142,35 @@ export const apiClient = {
         method: 'POST',
         body: JSON.stringify(params),
       },
-      16000
+      40000
+    );
+  },
+
+  analyzeDebriefReflection(params: {
+    studentId: string;
+    flightDate?: string;
+    aircraftType?: string;
+    exercise?: string;
+    language?: SupportedLanguage;
+    transcript: ConversationTurn[];
+    existingLearningGaps?: string[];
+    forceRetry?: boolean;
+  }): Promise<{ analysis: DebriefAIAnalysisMeta }> {
+    return requestJson<{ analysis: DebriefAIAnalysisMeta }>(
+      '/api/debrief-analyze',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      },
+      38000
+    );
+  },
+
+  testAiConnection(): Promise<AITestConnectionResult> {
+    return requestJson<AITestConnectionResult>(
+      '/api/ai-test',
+      { method: 'POST' },
+      18000
     );
   },
 };

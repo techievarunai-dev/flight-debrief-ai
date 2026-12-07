@@ -17,18 +17,18 @@ flowchart TB
   end
 
   subgraph API["Serverless / Local Node API (/api/*)"]
-    Routes["Vercel Handlers & devServer.ts\n(/api/health, /api/state, /api/debriefs,\n/api/students, /api/study-progress, /api/ai-recommendations)"]
+    Routes["Vercel Handlers & devServer.ts\n(/api/health, /api/state, /api/debriefs,\n/api/debrief-analyze, /api/ai-test,\n/api/students, /api/study-progress, /api/ai-recommendations)"]
     Repo["Shared Repository & Idempotent Seeder\n(server/repository.ts)"]
-    AIService["AI Recommendation Service\n(server/ai/recommendationService.ts)"]
+    AIService["AI Services: FlightDebriefAI & RecommendationService\n(server/ai/flightDebriefAI.ts, recommendationService.ts)"]
     Guardrails["Safety Guardrails & Schema Sanitizer\n(server/ai/guardrails.ts)"]
     RateLimit["IP Window Rate Limiter\n(server/rateLimiter.ts)"]
-    GeminiAdapter["Gemini Provider Adapter\n(server/ai/geminiProvider.ts)"]
+    OpenRouterAdapter["OpenRouter & Gemini Provider Adapters\n(server/ai/openrouterProvider.ts, geminiProvider.ts)"]
   end
 
   subgraph CloudOrLocal["Server-Only External Services & Storage"]
     Supabase[("Supabase Postgres + RLS\n(supabase/schema.sql)")]
     LocalStore[("Local Shared JSON Store\n(.data/shared-demo-db.json)")]
-    GeminiAPI["Google Gemini API v1beta\n(gemini-3.6-flash · x-goog-api-key)"]
+    OpenRouterAPI["OpenRouter API v1 (/chat/completions)\n& Optional Google Gemini API"]
   end
 
   UI <--> Ctx
@@ -42,9 +42,9 @@ flowchart TB
   Repo <-- "Fallback when Supabase unset" --> LocalStore
   AIService --> Guardrails
   AIService --> RateLimit
-  AIService --> GeminiAdapter
+  AIService --> OpenRouterAdapter
   AIService --> RuleEngine
-  GeminiAdapter <-- "HTTPS REST (Server-Only Key)" --> GeminiAPI
+  OpenRouterAdapter <-- "HTTPS REST (Server-Only Bearer Key)" --> OpenRouterAPI
 ```
 
 ---

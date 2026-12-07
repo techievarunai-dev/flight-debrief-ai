@@ -3,6 +3,7 @@ import { getServerConfig } from '../server/env';
 import { ApiRequest, handleApiError, sendJson } from '../server/httpUtils';
 import { getBackendHealth } from '../server/repository';
 import { BackendHealthInfo } from '../src/types';
+import { getTtsSessionUsage } from './tts';
 
 export default async function handler(req: ApiRequest, res: ServerResponse) {
   if (req.method !== 'GET') {
@@ -21,7 +22,12 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       ai: {
         provider: cfg.aiProvider,
         model: cfg.aiModel,
-        configured: Boolean(cfg.geminiApiKey),
+        configured: cfg.aiConfigured,
+      },
+      tts: {
+        mode: cfg.ttsMode,
+        configured: cfg.elevenlabsConfigured,
+        charactersUsed: getTtsSessionUsage().charactersUsed,
       },
     };
     sendJson(res, 200, info);

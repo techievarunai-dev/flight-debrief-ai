@@ -55,6 +55,7 @@ export const FlightHistoryView: React.FC = () => {
       const haystack = [
         d.exercise,
         d.aircraftType,
+        d.aircraftRegistration ?? '',
         d.mainCategory,
         d.flightDate,
         d.report.studentReflectionSummary,
@@ -279,9 +280,11 @@ export const FlightHistoryView: React.FC = () => {
                         <div className="font-semibold text-slate-900">
                           {deb.exercise}
                         </div>
-                        {deb.aircraftType && (
+                        {(deb.aircraftType || deb.aircraftRegistration) && (
                           <div className="text-xs text-slate-500">
-                            {deb.aircraftType}
+                            {[deb.aircraftType, deb.aircraftRegistration]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </div>
                         )}
                       </td>

@@ -12,13 +12,18 @@ import {
 import { Card, ConfirmModal, SafetyBanner } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { LANGUAGE_OPTIONS } from '../data/seedData';
+import { apiClient } from '../services/apiClient';
 import {
   findVoicesForLanguage,
   isSpeechRecognitionSupported,
   isSpeechSynthesisSupported,
   speakText,
 } from '../services/speechService';
-import { SupportedLanguage, UserRole } from '../types';
+import {
+  AITestConnectionResult,
+  SupportedLanguage,
+  UserRole,
+} from '../types';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -41,7 +46,32 @@ export const SettingsView: React.FC = () => {
 
   const [confirmAction, setConfirmAction] = useState<'RESET' | 'CLEAR' | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<AITestConnectionResult | null>(
+    null
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    try {
+      const res = await apiClient.testAiConnection();
+      setAiTestResult(res);
+    } catch (err) {
+      setAiTestResult({
+        ok: false,
+        provider: backendStatus.aiProvider,
+        model: backendStatus.aiModel,
+        configured: backendStatus.aiConfigured,
+        mode: 'fallback',
+        responseTimeMs: 0,
+        message: 'Backend AI test endpoint unreachable; local rule fallback active.',
+        error: err instanceof Error ? err.message : 'Unable to reach /api/ai-test.',
+      });
+    } finally {
+      setTestingAi(false);
+    }
+  };
 
   const recognitionSupported = useMemo(() => isSpeechRecognitionSupported(), []);
   const synthesisSupported = useMemo(() => isSpeechSynthesisSupported(), []);
@@ -315,14 +345,25 @@ export const SettingsView: React.FC = () => {
               Server credentials stay strictly on the server and are never sent to the browser.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void refreshSharedState()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Sync Shared State
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleTestAiConnection()}
+              disabled={testingAi}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-aviation-900 text-white hover:bg-aviation-800 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${testingAi ? 'animate-spin' : ''}`} />
+              {testingAi ? 'Testing AI Connection...' : 'Test AI Connection'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshSharedState()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Sync Shared State
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -352,6 +393,34 @@ export const SettingsView: React.FC = () => {
             </p>
           </div>
         </div>
+
+        {aiTestResult && (
+          <div
+            role="status"
+            className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+              aiTestResult.ok
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <p className="font-bold">
+              {aiTestResult.ok
+                ? 'Connection Status: Connected (AI Active)'
+                : 'Connection Status: Unavailable (Local Fallback Active)'}
+            </p>
+            <p>
+              Model: <code>{aiTestResult.model}</code> · Active Mode:{' '}
+              <strong>
+                {aiTestResult.mode === 'openrouter' ? 'OpenRouter AI' : 'Local Fallback'}
+              </strong>{' '}
+              · Response Time: <strong>{aiTestResult.responseTimeMs} ms</strong>
+            </p>
+            <p>{aiTestResult.message}</p>
+            {aiTestResult.error && (
+              <p className="text-rose-800 font-medium">Error: {aiTestResult.error}</p>
+            )}
+          </div>
+        )}
       </Card>
 
       {/* Local Storage Export / Import / Reset */}

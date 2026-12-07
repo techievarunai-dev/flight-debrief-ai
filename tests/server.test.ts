@@ -7,10 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import healthHandler from '../api/health';
 import stateHandler from '../api/state';
 import debriefsHandler from '../api/debriefs';
+import debriefAnalyzeHandler from '../api/debrief-analyze';
+import aiTestHandler from '../api/ai-test';
+import ttsHandler, { clearTtsCacheForTests } from '../api/tts';
 import aiRecommendationsHandler from '../api/ai-recommendations';
 import { ApiRequest } from '../server/httpUtils';
 import { resetRateLimiterForTests } from '../server/rateLimiter';
 import { loadSharedState } from '../server/repository';
+import { FlightDebriefAI } from '../server/ai/flightDebriefAI';
 import { EDUCATIONAL_REFUSAL_MESSAGE } from '../server/ai/guardrails';
 import { FlightDebrief } from '../src/types';
 
@@ -148,12 +152,20 @@ describe('Server API, Shared Persistence, Guardrails & Gemini AI Integration', (
       AI_PROVIDER: 'gemini',
       AI_MODEL: 'gemini-3.6-flash',
       GEMINI_API_KEY: '',
+      OPENROUTER_API_KEY: '',
+      OPENROUTER_BASE_URL: 'https://openrouter.ai/api/v1',
+      OPENROUTER_MODEL: 'inclusionai/ling-3.2-flash:free',
+      OPENROUTER_SITE_URL: 'http://localhost:5173',
+      OPENROUTER_APP_NAME: 'Flight Debrief AI',
       SUPABASE_URL: '',
       SUPABASE_SERVICE_ROLE_KEY: '',
       AI_RATE_LIMIT_MAX_PER_MIN: '6',
       AI_RATE_LIMIT_MAX_PER_DAY: '60',
+      ELEVENLABS_API_KEY: '',
     };
     resetRateLimiterForTests();
+    FlightDebriefAI.clearCacheForTests();
+    clearTtsCacheForTests();
   });
 
   afterEach(() => {
@@ -567,5 +579,488 @@ describe('Server API, Shared Persistence, Guardrails & Gemini AI Integration', (
     const json = stateRes.getJson<{ code: string; error: string }>();
     expect(json.code).toBe('DATABASE_UNAVAILABLE');
     expect(json.error).toMatch(/Supabase connection error/i);
+  });
+
+  it('uses OpenRouter Chat Completions headers/endpoint, caches valid output, strips keys from responses, and falls back when key is missing or timed out', async () => {
+    process.env.AI_PROVIDER = 'openrouter';
+    process.env.OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1/';
+    process.env.OPENROUTER_MODEL = 'inclusionai/ling-3.2-flash:free';
+    process.env.OPENROUTER_SITE_URL = 'https://flight-debrief.example.com';
+    process.env.OPENROUTER_APP_NAME = 'Flight Debrief AI';
+    process.env.OPENROUTER_API_KEY = '';
+
+    // 1. Missing OPENROUTER_API_KEY -> honest rule fallback
+    const missingKeyRes = createMockRes();
+    await aiRecommendationsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/ai-recommendations',
+        body: { studentId: 'stu-1', force: true },
+      }),
+      missingKeyRes.res
+    );
+    expect(missingKeyRes.getStatus()).toBe(200);
+    const missingBody = missingKeyRes.getJson<{
+      recommendation: { source: string; status_reason: string };
+    }>();
+    expect(missingBody.recommendation.source).toBe('fallback');
+    expect(missingBody.recommendation.status_reason).toMatch(/OPENROUTER_API_KEY is not configured/i);
+
+    // 2. Configured OpenRouter key -> calls {baseUrl}/chat/completions with Bearer + Referer + Title
+    const secretKey = 'sk-or-v1-unit-test-secret-never-leak';
+    process.env.OPENROUTER_API_KEY = secretKey;
+
+    const healthRes = createMockRes();
+    await healthHandler(createMockReq({ method: 'GET', url: '/api/health' }), healthRes.res);
+    const healthRaw = JSON.stringify(healthRes.getJson());
+    expect(healthRaw).not.toContain(secretKey);
+    expect(healthRes.getJson<{ ai: { provider: string; model: string; configured: boolean } }>().ai).toEqual({
+      provider: 'openrouter',
+      model: 'inclusionai/ling-3.2-flash:free',
+      configured: true,
+    });
+
+    const state = await loadSharedState();
+    const aaravApprovedIds = state.debriefs
+      .filter((d) => d.studentId === 'stu-1' && d.status === 'APPROVED')
+      .map((d) => d.id);
+
+    const openRouterPayload = {
+      summary:
+        'OpenRouter educational synthesis links leg 2 wind drift corrections and stabilized flare control across approved debriefs.',
+      recurring_topics: ['Dead Reckoning & Wind Drift Triangle', 'Crosswind Drift Control'],
+      student_reported_difficulties: ['Rapid ETA updates under higher cruise workload'],
+      instructor_confirmed_observations: [
+        `${aaravApprovedIds[0]}: Combine track error and closing angle before resuming heading.`,
+      ],
+      recommended_revision_topics: [
+        {
+          topic_id: 'nav-dead-reckoning',
+          title: 'Dead Reckoning & Wind Drift Triangle',
+          category: 'Air Navigation',
+          reason: `Supported by approved debrief ${aaravApprovedIds[0]}.`,
+          short_summary: 'Brief 10-minute drift lines and +/- 10 kt wind deltas prior to departure.',
+          study_priority: 'High',
+          flashcards: [
+            {
+              front: 'Why add a closing angle to track error angle?',
+              back: 'Track error alone parallels the intended track; closing angle intercepts it again.',
+            },
+          ],
+        },
+      ],
+      supporting_debrief_ids: aaravApprovedIds,
+      suggested_recall_questions: [
+        'How does the 1-in-60 rule convert off-track NM error into heading correction degrees?',
+      ],
+      confidence_or_evidence_notes:
+        'Educational guidance synthesized strictly from instructor-approved records.',
+    };
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        model: 'inclusionai/ling-3.2-flash:free',
+        choices: [
+          {
+            message: {
+              content: `\`\`\`json\n${JSON.stringify(openRouterPayload)}\n\`\`\``,
+            },
+          },
+        ],
+      }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const genRes = createMockRes();
+    await aiRecommendationsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/ai-recommendations',
+        body: { studentId: 'stu-1', force: true },
+      }),
+      genRes.res
+    );
+
+    expect(genRes.getStatus()).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [endpointUrl, reqInit] = fetchMock.mock.calls[0];
+    expect(String(endpointUrl)).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect((reqInit as RequestInit).headers).toMatchObject({
+      Authorization: `Bearer ${secretKey}`,
+      'HTTP-Referer': 'https://flight-debrief.example.com',
+      'X-OpenRouter-Title': 'Flight Debrief AI',
+    });
+
+    const genRaw = JSON.stringify(genRes.getJson());
+    expect(genRaw).not.toContain(secretKey);
+
+    const { recommendation } = genRes.getJson<{
+      recommendation: { source: string; provider: string; model: string; supporting_debrief_ids: string[] };
+    }>();
+    expect(recommendation.source).toBe('openrouter');
+    expect(recommendation.provider).toBe('openrouter');
+    expect(recommendation.model).toBe('inclusionai/ling-3.2-flash:free');
+    expect(recommendation.supporting_debrief_ids).toEqual(aaravApprovedIds);
+
+    // 3. Cached GET avoids repeat API call & /api/state never contains key
+    const cachedGet = createMockRes();
+    await aiRecommendationsHandler(
+      createMockReq({
+        method: 'GET',
+        url: '/api/ai-recommendations?studentId=stu-1',
+        query: { studentId: 'stu-1' },
+      }),
+      cachedGet.res
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cachedGet.getJson<{ recommendation: { source: string } }>().recommendation.source).toBe('openrouter');
+
+    const stateAfter = createMockRes();
+    await stateHandler(createMockReq({ method: 'GET', url: '/api/state' }), stateAfter.res);
+    expect(JSON.stringify(stateAfter.getJson())).not.toContain(secretKey);
+
+    // 2b. Verify router slug openrouter/free resolves model name and hits cache without re-fetching
+    process.env.OPENROUTER_MODEL = 'openrouter/free';
+    const routerMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        model: 'baidu/ernie-5.5-flash-preview:free',
+        choices: [{ message: { content: JSON.stringify(openRouterPayload) } }],
+      }),
+    });
+    globalThis.fetch = routerMock as unknown as typeof fetch;
+
+    const routerPost = createMockRes();
+    await aiRecommendationsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/ai-recommendations',
+        body: { studentId: 'stu-1', force: true },
+      }),
+      routerPost.res
+    );
+    expect(routerPost.getJson<{ recommendation: { model: string } }>().recommendation.model).toBe(
+      'baidu/ernie-5.5-flash-preview:free'
+    );
+
+    const routerGet = createMockRes();
+    await aiRecommendationsHandler(
+      createMockReq({
+        method: 'GET',
+        url: '/api/ai-recommendations?studentId=stu-1',
+        query: { studentId: 'stu-1' },
+      }),
+      routerGet.res
+    );
+    expect(routerMock).toHaveBeenCalledTimes(1);
+    expect(routerGet.getJson<{ recommendation: { source: string } }>().recommendation.source).toBe(
+      'openrouter'
+    );
+
+    process.env.OPENROUTER_MODEL = 'inclusionai/ling-3.2-flash:free';
+
+    // 4. OpenRouter timeout -> honest fallback without overwriting cached live AI
+    const abortErr = new Error('Request timed out');
+    abortErr.name = 'AbortError';
+    globalThis.fetch = vi.fn().mockRejectedValue(abortErr) as unknown as typeof fetch;
+
+    const timeoutRes = createMockRes();
+    await aiRecommendationsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/ai-recommendations',
+        body: { studentId: 'stu-1', force: true },
+      }),
+      timeoutRes.res
+    );
+    const timeoutBody = timeoutRes.getJson<{
+      recommendation: { source: string; status_reason: string };
+    }>();
+    expect(timeoutBody.recommendation.source).toBe('fallback');
+    expect(timeoutBody.recommendation.status_reason).toMatch(/timed out/i);
+  });
+
+  it('FlightDebriefAI analyzes VOR TO/FROM reflections, invalidates cache on edit, reports model 404 honestly, and runs /api/ai-test cleanly', async () => {
+    process.env.AI_PROVIDER = 'openrouter';
+    process.env.OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+    process.env.OPENROUTER_MODEL = 'inclusionai/ling-3.2-flash:free';
+    process.env.OPENROUTER_SITE_URL = 'http://localhost:5173';
+    process.env.OPENROUTER_APP_NAME = 'Flight Debrief AI';
+    process.env.OPENROUTER_API_KEY = '';
+
+    const sampleTurns = [
+      {
+        id: 't1',
+        speaker: 'STUDENT' as const,
+        text: 'I got confused by the VOR TO/FROM flag when setting the OBS for an inbound radial intercept.',
+        timestamp: '2026-11-29T10:00:00.000Z',
+        inputMode: 'text' as const,
+      },
+    ];
+
+    // 1. Missing API key -> honest fallback
+    const noKeyRes = createMockRes();
+    await debriefAnalyzeHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/debrief-analyze',
+        body: {
+          studentId: 'stu-1',
+          flightDate: '2026-11-29',
+          exercise: 'VOR Radial Intercepts',
+          language: 'en-IN',
+          transcript: sampleTurns,
+        },
+      }),
+      noKeyRes.res
+    );
+    expect(noKeyRes.getStatus()).toBe(200);
+    const noKeyBody = noKeyRes.getJson<{
+      analysis: { source: string; statusLabel: string; statusReason: string };
+    }>();
+    expect(noKeyBody.analysis.source).toBe('fallback');
+    expect(noKeyBody.analysis.statusLabel).toBe('Local fallback used');
+    expect(noKeyBody.analysis.statusReason).toMatch(/OPENROUTER_API_KEY is not configured/i);
+
+    // 2. Valid OpenRouter key -> calls /chat/completions, caches same reflection, invalidates on edit
+    const secretKey = 'sk-or-v1-debrief-ai-secret-check';
+    process.env.OPENROUTER_API_KEY = secretKey;
+
+    const structuredDebriefJson = {
+      summary: 'Student reported confusion interpreting VOR TO/FROM indications during inbound intercept.',
+      student_reflection: {
+        what_went_well: ['Practised setting the OBS for radial intercept'],
+        reported_difficulties: ['Confusion reading VOR TO/FROM flag during inbound setup'],
+        student_questions: ['How do I verify TO vs FROM before starting the turn?'],
+      },
+      learning_gaps: [
+        {
+          topic: 'Air Navigation',
+          difficulty: 'Interpreting VOR TO/FROM flag orientation relative to selected OBS course',
+          evidence: 'Student stated confusion with VOR TO/FROM flag when setting OBS inbound.',
+          confidence: 'medium',
+        },
+      ],
+      recommendations: [
+        {
+          topic: 'Air Navigation — VOR Orientation',
+          revision_action: 'Draw aircraft heading vs selected OBS radial on paper for TO and FROM cases.',
+          reason: 'Clarifies why the OBS setting determines whether TO or FROM appears.',
+          study_activity: 'Complete 5 radial-orientation sketch exercises before next flight.',
+          self_assessment_question: 'If you are south of the VOR on the 180 radial with OBS 360, what flag displays?',
+        },
+        {
+          topic: 'Flight Procedures — Cockpit Scan',
+          revision_action: 'Confirm Morse ident and TO/FROM flag before initiating intercept turn.',
+          reason: 'Prevents reverse-sensing setup errors under workload.',
+          study_activity: 'Practise T-T-T (Tune, Identify, Twist, Track) callouts.',
+          self_assessment_question: 'What step comes immediately after twisting the OBS?',
+        },
+        {
+          topic: 'Aircraft Handling — Crosswind Tracking',
+          revision_action: 'Review bracketing heading corrections once CDI centers.',
+          reason: 'Reduces overshoot on inbound course capture.',
+          study_activity: 'Review Study Resources VOR module flashcards.',
+          self_assessment_question: 'Which way do you turn when CDI needle deflects left on an inbound TO course?',
+        },
+      ],
+      next_flight_preparation: {
+        revision_topics: ['VOR Radial Orientation & Intercepts', 'Cross-Country Radio Aids'],
+        revision_notes: ['Match OBS to desired inbound magnetic course so CDI sensing stays normal.'],
+        recall_questions: [
+          'What does the FROM flag indicate when OBS matches your current radial?',
+          'Why does setting the reciprocal course reverse CDI sensing?',
+          'How do you confirm a valid VOR station before using the CDI?',
+        ],
+        instructor_discussion_points: [
+          'Walk through TO/FROM changes during station passage on the ground.',
+        ],
+      },
+      safety_notice: 'Educational study guidance only; verify procedures with your flight instructor.',
+    };
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        model: 'inclusionai/ling-3.2-flash:free',
+        choices: [{ message: { content: JSON.stringify(structuredDebriefJson) } }],
+      }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const liveRes = createMockRes();
+    await debriefAnalyzeHandler(
+      createMockReq({
+        method: 'POST',
+        body: {
+          studentId: 'stu-1',
+          flightDate: '2026-11-29',
+          exercise: 'VOR Radial Intercepts',
+          language: 'en-IN',
+          transcript: sampleTurns,
+        },
+      }),
+      liveRes.res
+    );
+
+    expect(liveRes.getStatus()).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(liveRes.getJson())).not.toContain(secretKey);
+
+    const liveBody = liveRes.getJson<{
+      analysis: {
+        source: string;
+        statusLabel: string;
+        model: string;
+        structured: { learning_gaps: unknown[]; recommendations: unknown[] };
+      };
+    }>();
+    expect(liveBody.analysis.source).toBe('openrouter');
+    expect(liveBody.analysis.statusLabel).toBe('AI analysis completed');
+    expect(liveBody.analysis.model).toBe('inclusionai/ling-3.2-flash:free');
+    expect(liveBody.analysis.structured.learning_gaps).toHaveLength(1);
+    expect(liveBody.analysis.structured.recommendations).toHaveLength(3);
+
+    // Same reflection hits cache without re-fetching
+    await debriefAnalyzeHandler(
+      createMockReq({
+        method: 'POST',
+        body: {
+          studentId: 'stu-1',
+          flightDate: '2026-11-29',
+          exercise: 'VOR Radial Intercepts',
+          language: 'en-IN',
+          transcript: sampleTurns,
+        },
+      }),
+      createMockRes().res
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Edited reflection invalidates cache and calls OpenRouter again
+    await debriefAnalyzeHandler(
+      createMockReq({
+        method: 'POST',
+        body: {
+          studentId: 'stu-1',
+          flightDate: '2026-11-29',
+          exercise: 'VOR Radial Intercepts',
+          language: 'en-IN',
+          transcript: [
+            {
+              ...sampleTurns[0],
+              text: 'I got confused by VOR TO/FROM indications and also struggled with wind drift.',
+            },
+          ],
+        },
+      }),
+      createMockRes().res
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // 3. Model unavailable (404) -> reports actual error without substituting model, uses fallback
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: { message: 'This model is unavailable for free.' } }),
+    }) as unknown as typeof fetch;
+
+    const err404Res = createMockRes();
+    await debriefAnalyzeHandler(
+      createMockReq({
+        method: 'POST',
+        body: {
+          studentId: 'stu-1',
+          exercise: 'VOR Radial Intercepts',
+          transcript: [{ ...sampleTurns[0], text: 'Different reflection text triggering 404.' }],
+        },
+      }),
+      err404Res.res
+    );
+    const err404Body = err404Res.getJson<{
+      analysis: { source: string; statusLabel: string; statusReason: string };
+    }>();
+    expect(err404Body.analysis.source).toBe('fallback');
+    expect(err404Body.analysis.statusLabel).toBe('AI analysis unavailable');
+    expect(err404Body.analysis.statusReason).toMatch(/404.*unavailable for free/i);
+
+    // 4. /api/ai-test returns connection diagnostics without exposing secret
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ model: 'inclusionai/ling-3.2-flash:free' }),
+    }) as unknown as typeof fetch;
+
+    const testRes = createMockRes();
+    await aiTestHandler(createMockReq({ method: 'POST', url: '/api/ai-test' }), testRes.res);
+    expect(testRes.getStatus()).toBe(200);
+    expect(JSON.stringify(testRes.getJson())).not.toContain(secretKey);
+    const testBody = testRes.getJson<{
+      ok: boolean;
+      mode: string;
+      model: string;
+      responseTimeMs: number;
+    }>();
+    expect(testBody.ok).toBe(true);
+    expect(testBody.mode).toBe('openrouter');
+    expect(testBody.model).toBe('inclusionai/ling-3.2-flash:free');
+    expect(testBody.responseTimeMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('defaults TTS_MODE to browser, rejects >300 chars, and returns 503 TTS_UNAVAILABLE when ELEVENLABS_API_KEY is missing in elevenlabs mode', async () => {
+    delete process.env.TTS_MODE;
+    const browserModeRes = createMockRes();
+    await ttsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/tts',
+        body: { text: 'Welcome to your flight debrief.' },
+      }),
+      browserModeRes.res
+    );
+    expect(browserModeRes.getStatus()).toBe(503);
+    expect(browserModeRes.getJson<{ code: string }>().code).toBe('TTS_BROWSER_MODE');
+
+    process.env.TTS_MODE = 'elevenlabs';
+    process.env.ELEVENLABS_API_KEY = '';
+    const missingKeyRes = createMockRes();
+    await ttsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/tts',
+        body: { text: 'Welcome to your flight debrief.' },
+      }),
+      missingKeyRes.res
+    );
+    expect(missingKeyRes.getStatus()).toBe(503);
+    expect(missingKeyRes.getJson<{ code: string }>().code).toBe('TTS_UNAVAILABLE');
+
+    process.env.ELEVENLABS_API_KEY = 'fake-elevenlabs-key';
+    const emptyTextRes = createMockRes();
+    await ttsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/tts',
+        body: { text: '   ' },
+      }),
+      emptyTextRes.res
+    );
+    expect(emptyTextRes.getStatus()).toBe(400);
+
+    const tooLongRes = createMockRes();
+    await ttsHandler(
+      createMockReq({
+        method: 'POST',
+        url: '/api/tts',
+        body: { text: 'a'.repeat(301) },
+      }),
+      tooLongRes.res
+    );
+    expect(tooLongRes.getStatus()).toBe(400);
+    expect(tooLongRes.getJson<{ code: string }>().code).toBe('TTS_CHAR_LIMIT_EXCEEDED');
   });
 });

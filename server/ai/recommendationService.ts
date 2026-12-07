@@ -7,15 +7,18 @@ import {
   saveCachedRecommendationInDB,
 } from '../repository';
 import { buildFallbackRecommendations } from './fallbackProvider';
-import { AIProvider, AIProviderError, geminiProvider } from './geminiProvider';
+import { geminiProvider } from './geminiProvider';
 import {
   EDUCATIONAL_REFUSAL_MESSAGE,
   isOperationalGuidanceRequest,
   validateAndSanitizeAIOutput,
 } from './guardrails';
+import { openrouterProvider } from './openrouterProvider';
+import { AIProvider, AIProviderError } from './providerUtils';
 
 const PROVIDERS: Record<string, AIProvider> = {
   gemini: geminiProvider,
+  openrouter: openrouterProvider,
 };
 
 export function computeApprovedDebriefsFingerprint(
@@ -49,7 +52,7 @@ export async function getOrGenerateRecommendations(params: {
   const reviewedTopicIds = state.studyProgress[studentId]?.reviewedTopicIds ?? [];
   const fingerprint = computeApprovedDebriefsFingerprint(approvedDebriefs);
 
-  // Phase 6 Guardrail: Refuse operational cockpit/clearance questions immediately
+  // Refuse operational cockpit/clearance questions immediately before calling any LLM
   if (isOperationalGuidanceRequest(focusQuestion)) {
     const cached = await getCachedRecommendationInDB(studentId);
     if (cached && cached.fingerprint === fingerprint) {
@@ -68,9 +71,16 @@ export async function getOrGenerateRecommendations(params: {
     });
   }
 
-  // Return cached recommendations when available and fresh (never waste API calls on dashboard re-renders)
+  // Return cached AI recommendations when fingerprint matches (avoids repeat API calls)
   const cached = await getCachedRecommendationInDB(studentId);
-  if (cached && !forceRegenerate && !focusQuestion && cached.fingerprint === fingerprint) {
+  const cacheMatchesActiveConfig =
+    cached &&
+    cached.fingerprint === fingerprint &&
+    (!cfg.aiConfigured ||
+      (cached.source === cfg.aiProvider &&
+        (cached.model === cfg.aiModel || cfg.aiModel === 'openrouter/free')));
+
+  if (cacheMatchesActiveConfig && !forceRegenerate && !focusQuestion) {
     return cached;
   }
 
@@ -100,13 +110,18 @@ export async function getOrGenerateRecommendations(params: {
     return fallback;
   }
 
-  if (cfg.aiProvider === 'gemini' && !cfg.geminiApiKey) {
+  const activeApiKey =
+    cfg.aiProvider === 'openrouter' ? cfg.openrouterApiKey : cfg.geminiApiKey;
+
+  if (!activeApiKey) {
+    const envKeyName =
+      cfg.aiProvider === 'openrouter' ? 'OPENROUTER_API_KEY' : 'GEMINI_API_KEY';
     const fallback = buildFallbackRecommendations({
       studentId,
       approvedDebriefs,
       reviewedTopicIds,
       fingerprint,
-      statusReason: 'GEMINI_API_KEY is not configured on the server; using local rule-based fallback.',
+      statusReason: `${envKeyName} is not configured on the server; using local rule-based fallback.`,
     });
     await saveCachedRecommendationInDB(fallback);
     return fallback;
@@ -119,18 +134,17 @@ export async function getOrGenerateRecommendations(params: {
     cfg.rateLimitPerDay
   );
   if (!rateCheck.allowed) {
-    const fallback = buildFallbackRecommendations({
+    return buildFallbackRecommendations({
       studentId,
       approvedDebriefs,
       reviewedTopicIds,
       fingerprint,
       statusReason: rateCheck.reason ?? 'AI rate limit exceeded; using local fallback.',
     });
-    return fallback;
   }
 
   try {
-    const rawModelOutput = await provider.generateStructuredRecommendations(
+    const providerResult = await provider.generateStructuredRecommendations(
       {
         studentCallsign: `${student.callsignId} (Demo)`,
         trainingStage: student.trainingStage,
@@ -139,23 +153,28 @@ export async function getOrGenerateRecommendations(params: {
         focusQuestion: focusQuestion?.trim() || undefined,
       },
       {
-        apiKey: cfg.geminiApiKey,
+        apiKey: activeApiKey,
         model: cfg.aiModel,
+        baseUrl: cfg.openrouterBaseUrl,
+        siteUrl: cfg.openrouterSiteUrl,
+        appName: cfg.openrouterAppName,
       }
     );
 
+    const effectiveModel = providerResult.resolvedModel || cfg.aiModel;
+
     const validated = validateAndSanitizeAIOutput({
-      raw: rawModelOutput,
+      raw: providerResult.payload,
       studentId,
       provider: provider.id,
-      model: cfg.aiModel,
+      model: effectiveModel,
       fingerprint,
       allowedDebriefIds: approvedDebriefs.map((d) => d.id),
     });
 
     const aiResult: AIRecommendationResult = {
       ...validated,
-      source: 'gemini',
+      source: provider.id === 'openrouter' ? 'openrouter' : 'gemini',
     };
 
     await saveCachedRecommendationInDB(aiResult);
@@ -175,8 +194,11 @@ export async function getOrGenerateRecommendations(params: {
       fingerprint,
       statusReason: `${reason} Returned local rule-based fallback instead.`,
     });
-    // Cache fallback only if we don't already have a real AI cache for this fingerprint
-    if (!cached || cached.source !== 'gemini' || cached.fingerprint !== fingerprint) {
+
+    // Protect existing valid live AI cache from being overwritten by a transient error fallback
+    const hasLiveAiCache =
+      cached && cached.source !== 'fallback' && cached.fingerprint === fingerprint;
+    if (!hasLiveAiCache) {
       await saveCachedRecommendationInDB(fallback);
     }
     return fallback;

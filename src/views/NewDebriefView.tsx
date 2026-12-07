@@ -37,7 +37,13 @@ import {
   speakText,
   stopSpeaking,
 } from '../services/speechService';
-import { ConversationTurn, FlightDebrief, SupportedLanguage } from '../types';
+import { apiClient } from '../services/apiClient';
+import {
+  ConversationTurn,
+  DebriefAIAnalysisMeta,
+  FlightDebrief,
+  SupportedLanguage,
+} from '../types';
 
 type DebriefStage = 'SETUP' | 'CONVERSATION' | 'REPORT';
 
@@ -72,6 +78,7 @@ export const NewDebriefView: React.FC = () => {
     new Date().toISOString().slice(0, 10)
   );
   const [aircraftType, setAircraftType] = useState('');
+  const [aircraftRegistration, setAircraftRegistration] = useState('');
   const [exercise, setExercise] = useState('');
   const [instructorId, setInstructorId] = useState(
     activeStudent?.assignedInstructorId || instructors[0]?.id || 'inst-1'
@@ -133,6 +140,7 @@ export const NewDebriefView: React.FC = () => {
 
   // Generated report state
   const [generatedDebrief, setGeneratedDebrief] = useState<FlightDebrief | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -175,7 +183,7 @@ export const NewDebriefView: React.FC = () => {
   }, [transcript, interimText]);
 
   const speakCompanionMessage = (text: string) => {
-    if (!synthesisSupported) return;
+    if (!synthesisSupported && typeof Audio === 'undefined') return;
     speakText({
       text,
       language,
@@ -458,7 +466,40 @@ export const NewDebriefView: React.FC = () => {
     };
   }, [studentTurns]);
 
-  const handleEndDebriefAndGenerate = () => {
+  const runDebriefAnalysis = async (
+    turnsToAnalyze: ConversationTurn[],
+    existingGaps: string[],
+    forceRetry = false
+  ): Promise<DebriefAIAnalysisMeta> => {
+    try {
+      const { analysis } = await apiClient.analyzeDebriefReflection({
+        studentId: activeStudent.id,
+        flightDate,
+        aircraftType: aircraftType.trim(),
+        exercise: exercise.trim(),
+        language,
+        transcript: turnsToAnalyze,
+        existingLearningGaps: existingGaps,
+        forceRetry,
+      });
+      return analysis;
+    } catch (err) {
+      return {
+        source: 'fallback',
+        provider: 'local-rule-engine',
+        model: 'rule-engine-v1',
+        generatedAt: new Date().toISOString(),
+        fingerprint: `local-${turnsToAnalyze.length}`,
+        statusLabel: 'Local fallback used',
+        statusReason:
+          err instanceof Error
+            ? `Backend AI endpoint unreachable (${err.message}). Local rule-based fallback used.`
+            : 'Backend AI endpoint unreachable. Local rule-based fallback used.',
+      };
+    }
+  };
+
+  const handleEndDebriefAndGenerate = async () => {
     if (isListening) stopListening();
     stopSpeaking();
     setIsSpeaking(false);
@@ -470,11 +511,27 @@ export const NewDebriefView: React.FC = () => {
       return;
     }
 
-    const { report, mainCategory, categoriesMentioned } = generateStructuredReport({
+    const { report, mainCategory, categoriesMentioned, safetyFlagged } = generateStructuredReport({
       exercise,
       transcript,
       existingStudentNotes: generatedDebrief?.report.studentOwnNotes ?? '',
     });
+
+    setIsAnalyzing(true);
+    const aiAnalysis = await runDebriefAnalysis(
+      transcript,
+      report.potentialLearningGaps.map((g) => g.text),
+      false
+    );
+    if (aiAnalysis.source === 'fallback' && aiAnalysis.statusReason) {
+      console.warn('[FlightDebriefAI] Rule-based fallback used:', aiAnalysis.statusReason);
+    }
+    setIsAnalyzing(false);
+
+    const enrichedReport = {
+      ...report,
+      aiAnalysis,
+    };
 
     const now = new Date().toISOString();
     const debriefObj: FlightDebrief = generatedDebrief
@@ -482,13 +539,15 @@ export const NewDebriefView: React.FC = () => {
           ...generatedDebrief,
           flightDate,
           aircraftType: aircraftType.trim(),
+          aircraftRegistration: aircraftRegistration.trim() || undefined,
+          safetyFlagged,
           exercise: exercise.trim(),
           language,
           instructorId,
           mainCategory,
           categoriesMentioned,
           transcript,
-          report,
+          report: enrichedReport,
           updatedAt: now,
         }
       : {
@@ -497,13 +556,15 @@ export const NewDebriefView: React.FC = () => {
           instructorId,
           flightDate,
           aircraftType: aircraftType.trim(),
+          aircraftRegistration: aircraftRegistration.trim() || undefined,
+          safetyFlagged,
           exercise: exercise.trim(),
           language,
           status: 'DRAFT',
           mainCategory,
           categoriesMentioned,
           transcript,
-          report,
+          report: enrichedReport,
           reviewHistory: [
             {
               id: `rh-${Date.now()}`,
@@ -511,7 +572,10 @@ export const NewDebriefView: React.FC = () => {
               actorRole: 'STUDENT',
               actorName: activeStudent.name,
               timestamp: now,
-              note: 'Generated from local rule-based debrief conversation.',
+              note:
+                aiAnalysis.source === 'openrouter'
+                  ? `Generated structured debrief with OpenRouter (${aiAnalysis.model}).`
+                  : 'Generated from local rule-based debrief conversation.',
             },
           ],
           createdAt: now,
@@ -520,6 +584,34 @@ export const NewDebriefView: React.FC = () => {
 
     setGeneratedDebrief(debriefObj);
     setStage('REPORT');
+  };
+
+  const handleRetryAiAnalysis = async () => {
+    if (!generatedDebrief) return;
+    setIsAnalyzing(true);
+    const aiAnalysis = await runDebriefAnalysis(
+      generatedDebrief.transcript,
+      generatedDebrief.report.potentialLearningGaps.map((g) => g.text),
+      true
+    );
+    setIsAnalyzing(false);
+    setGeneratedDebrief((prev) =>
+      prev
+        ? {
+            ...prev,
+            report: { ...prev.report, aiAnalysis },
+            updatedAt: new Date().toISOString(),
+          }
+        : prev
+    );
+    pushToast({
+      type: aiAnalysis.source === 'openrouter' ? 'success' : 'info',
+      title: aiAnalysis.statusLabel,
+      description:
+        aiAnalysis.source === 'openrouter'
+          ? `Analyzed with ${aiAnalysis.model}.`
+          : aiAnalysis.statusReason,
+    });
   };
 
   const handleSaveDraft = async (updated: FlightDebrief) => {
@@ -605,7 +697,7 @@ export const NewDebriefView: React.FC = () => {
             New Voice-First Flight Debrief
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Reflect naturally by voice or text. Local transparent rules structure your report without external AI costs.
+            Works offline with transparent rules. AI refines when available.
           </p>
         </div>
 
@@ -725,33 +817,51 @@ export const NewDebriefView: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="debrief-aircraft"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  Aircraft Type or Registration <span className="text-slate-400 font-normal">(Optional)</span>
-                </label>
-                <input
-                  id="debrief-aircraft"
-                  type="text"
-                  value={aircraftType}
-                  onChange={(e) => setAircraftType(e.target.value)}
-                  placeholder="e.g., Cessna 172S (VT-FDA)"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
-                />
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {PRESET_AIRCRAFT.map((ac) => (
-                    <button
-                      key={ac}
-                      type="button"
-                      onClick={() => setAircraftType(ac)}
-                      className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                    >
-                      {ac}
-                    </button>
-                  ))}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="debrief-aircraft"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Aircraft Type <span className="text-slate-400 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    id="debrief-aircraft"
+                    type="text"
+                    value={aircraftType}
+                    onChange={(e) => setAircraftType(e.target.value)}
+                    placeholder="e.g., Cessna 172S"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
                 </div>
+                <div>
+                  <label
+                    htmlFor="debrief-registration"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Aircraft Registration <span className="text-slate-400 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    id="debrief-registration"
+                    type="text"
+                    value={aircraftRegistration}
+                    onChange={(e) => setAircraftRegistration(e.target.value.toUpperCase())}
+                    placeholder="e.g., VT-FDA"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {PRESET_AIRCRAFT.map((ac) => (
+                  <button
+                    key={ac}
+                    type="button"
+                    onClick={() => setAircraftType(ac)}
+                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {ac}
+                  </button>
+                ))}
               </div>
 
               <div>
@@ -906,10 +1016,13 @@ export const NewDebriefView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={handleEndDebriefAndGenerate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer"
+                  disabled={isAnalyzing}
+                  onClick={() => void handleEndDebriefAndGenerate()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 cursor-pointer"
                 >
-                  End Debrief & Generate Report
+                  {isAnalyzing
+                    ? 'Analysing reflection...'
+                    : 'End Debrief & Generate Report'}
                 </button>
               </div>
             </Card>
@@ -1176,6 +1289,16 @@ export const NewDebriefView: React.FC = () => {
                   <p className="text-xs font-medium text-rose-700">{inputError}</p>
                 )}
 
+                {isAnalyzing && (
+                  <div
+                    role="status"
+                    className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-center gap-2"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-700 shrink-0" />
+                    <span>Analysing reflection...</span>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     {draftInput && (
@@ -1207,10 +1330,13 @@ export const NewDebriefView: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleEndDebriefAndGenerate}
-                      className="px-3.5 py-2 text-xs font-semibold text-aviation-900 bg-sky-50 border border-sky-300 rounded-lg hover:bg-sky-100 cursor-pointer"
+                      disabled={isAnalyzing}
+                      onClick={() => void handleEndDebriefAndGenerate()}
+                      className="px-3.5 py-2 text-xs font-semibold text-aviation-900 bg-sky-50 border border-sky-300 rounded-lg hover:bg-sky-100 disabled:opacity-60 cursor-pointer"
                     >
-                      Finish Early & Generate Report
+                      {isAnalyzing
+                        ? 'Analysing reflection...'
+                        : 'Finish Early & Generate Report'}
                     </button>
                     <button
                       type="submit"
@@ -1323,6 +1449,8 @@ export const NewDebriefView: React.FC = () => {
             viewAs="STUDENT"
             onSaveDraft={handleSaveDraft}
             onSubmitToInstructor={handleSubmitToInstructor}
+            onRetryAiAnalysis={handleRetryAiAnalysis}
+            isRetryingAi={isAnalyzing}
           />
         </div>
       )}

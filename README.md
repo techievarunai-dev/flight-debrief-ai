@@ -1,236 +1,164 @@
-# Flight Debrief AI
+# Flight Debrief AI — Better Next Flights
 
-**Turn every flight into a better next flight.**
+A voice-first flight-training companion designed to help student pilots document post-flight reflections, identify learning gaps, receive instructor feedback, and prepare for subsequent lessons.
 
-An inclusive, voice-first flight-training reflection companion prototype that helps student pilots structure post-flight debriefs, receive instructor-reviewed feedback, and organize targeted ground preparation with AI-assisted educational study recommendations.
-
----
-
-## 1. Overview
-
-**Flight Debrief AI** is an educational web application built for student pilots and flight instructors in Indian flying schools under the **Inclusive Education** theme. It combines:
-
-- **Voice-First Reflection & Multilingual Interface**: Browser Web Speech API (`SpeechRecognition` + `SpeechSynthesis`) with permanent text fallback across English (`en-IN`), Hindi (`hi-IN`), Tamil (`ta-IN`), and Telugu (`te-IN`) modes.
-- **Deterministic Post-Flight Structuring**: Transparent local rule-based extraction (`src/engine/debriefEngine.ts`) builds an editable 10-section debrief report with turn-level attribution (`STUDENT`, `INSTRUCTOR`, `SYSTEM`).
-- **Shared Persistence Architecture**: Synchronizes demo records across roles via server `/api/*` endpoints backed by **Supabase Postgres** (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`), a local shared JSON store (`.data/shared-demo-db.json`) when Supabase env vars are omitted, and an offline browser **IndexedDB** (`flight_debrief_ai_db`) fallback.
-- **Real Server-Side AI Study Recommendations**: An optional modular AI service (`server/ai/recommendationService.ts`) using **Google Gemini (`gemini-3.6-flash`)** over HTTPS strictly on instructor-approved debriefs, protected by educational scope guardrails, fingerprint caching, server-side rate limiting, and automatic rule-based fallback (`src/engine/fallbackRecommendations.ts`) if keys are missing or quota is exhausted.
+Built for the **Wispr Flow × Scaler Build for Bharat 2026 (Round 2)** hackathon.
 
 ---
 
-## 2. Problem Statement
+## 1. The Challenge & Solution
 
-Student pilots frequently experience high cockpit workload during training sorties. Immediately after landing, valuable lessons about airwork, navigation drift, radio calls, or checklist pacing fade quickly before the student sits down to review notes or prepare for the next flight. Existing post-flight notes are often unstructured, hard to track across learning categories, and difficult for instructors to review asynchronously—especially for learners who express reflections more comfortably by speaking or across regional Indian languages.
+Student pilots experience high cockpit workload during training sorties. Valuable reflections about navigation drift, VOR radial orientation, radio calls, approach stability, and crosswind landings fade quickly after landing. Without structured post-flight notes, learning gaps are hard to track across lessons and difficult for flight instructors to review asynchronously.
 
----
+**Flight Debrief AI** solves this with a guided end-to-end loop:
 
-## 3. Solution & Workflow
-
-```text
-Student Reflects (Voice or Text)
-        │
-        ▼
-Local Rule Engine Generates Editable 10-Section Report
-        │
-        ├── Save Draft ─────────────────────────► DRAFT
-        │
-        └── Submit to Instructor ───────────────► PENDING_REVIEW  (Shared DB / API)
-                                                        │
-                     ┌──────────────────────────────────┴──────────────────────┐
-                     ▼                                                         ▼
-       Instructor Returns (Comment Required)                    Instructor Approves (Timestamped)
-                     │                                                         │
-                     ▼                                                         ▼
-           RETURNED_FOR_CHANGES                                            APPROVED
-                     │                                                         │
-                     └── Student Edits & Resubmits ──► PENDING_REVIEW          ▼
-                                                               Server AI Analyzes Approved Records
-                                                               (Gemini 3.6 Flash + Safety Guardrails
-                                                                + Rule-Based Fallback)
-                                                                               │
-                                                                               ▼
-                                                               Personalised Educational Study Plan
-```
-
-1. **Voice-First Reflection with Reliable Text Fallback**: Students dictate or type post-flight reflections, review live transcripts, and answer non-repeating adaptive follow-ups.
-2. **Structured Instructor Review Loop**: Instructors review submitted transcripts and 10-section reports in the shared workspace, record official observations and misunderstandings corrected, assign study modules, and either approve (`APPROVED`) or return (`RETURNED_FOR_CHANGES`) with a mandatory explanation.
-3. **Educational Study Recommendations (Approved Debriefs Only)**: The server AI service reads only `APPROVED` debriefs, separates student self-reported difficulties from confirmed instructor observations, links every topic directly to supporting approved debrief IDs, and falls back deterministically when offline or unconfigured.
-4. **Safety Guardrails**: Rejects operational flight guidance, cockpit decisions, defect diagnosis, maintenance/airworthiness determinations, or readiness/certification sign-offs in both user prompts and AI outputs.
+1. **Voice & Text Debriefing (`New Debrief`)**: Students capture post-flight reflections via browser `SpeechRecognition` (with spoken `SpeechSynthesis` prompts and permanent editable text fallback) across English (`en-IN`), Hindi (`hi-IN`), Tamil (`ta-IN`), and Telugu (`te-IN`).
+2. **AI-Powered Structured Debrief (`FlightDebriefAI`)**: The backend analyzes the student's transcript and session context via **OpenRouter** (using strict educational system rules and JSON schema validation) to summarize reflections, surface learning gaps with student evidence and confidence levels, recommend 3–5 targeted study actions, and generate next-flight recall questions—without ever overwriting the student's original words or inventing flight events.
+3. **Local Rule-Engine Fallback**: If `OPENROUTER_API_KEY` is absent, rate limits/timeouts occur, or `/api/*` is offline, the deterministic rule engine (`src/engine/debriefEngine.ts`, `src/engine/fallbackRecommendations.ts`) generates structured reports locally and labels them clearly as **Local fallback used** (never claiming fallback output came from OpenRouter).
+4. **Instructor Review & Approval (`Instructor Review`)**: Instructors retain final authority—inspecting the original transcript, student reflection, and AI suggestions separately, adding official observations and corrections, and either approving (`APPROVED`) or returning (`RETURNED_FOR_CHANGES`) with a mandatory explanation.
+5. **Long-Term Learning Progress & Next-Flight Prep**: Instructor-approved debriefs feed analytics charts, topic frequency breakdowns, study flashcards, and personalized **Next-Flight Preparation** checklists.
 
 ---
 
-## 4. Target Users
+## 2. Implemented Features
 
-- **Student Pilots**: Reflect immediately after sorties, track returned vs. approved debriefs, review AI-generated or fallback study modules linked to approved debriefs, and complete pre-flight revision checklists.
-- **Flight Instructors**: Review assigned student submissions across sessions, inspect original voice/text transcripts, record official observations and clarifications, and assign targeted revision topics.
-- **Flying School Coordinators (Admin Simulation)**: View academy-wide student and instructor rosters, update student-to-instructor assignments, inspect shared backend/AI diagnostics, and monitor pending review counts.
+- **Student Dashboard**: Profile overview, status metrics (`Pending Review`, `Returned`, `Approved`), recent flight activity, recurring learning indicators, AI/fallback study summary, and quick **Start Flight Debrief** CTA.
+- **Voice & Text Debriefing**: Pre-debrief sortie setup, live browser Web Speech recognition with permission/error handling, editable transcript turns, adaptive rule-based follow-ups, and non-blocking `Analysing reflection...` workflow.
+- **AI-Generated Structured Debrief & Diagnostics**: `FlightDebriefAI` OpenRouter analysis (`AI analysis completed` vs `AI analysis unavailable` / `Local fallback used`), retry button, and **Test AI Connection** diagnostic tool in **Settings** reporting status, model, response time, and active mode without leaking keys.
+- **Learning Gap Identification & Educational Revision Recommendations**: Extracts difficulties grounded in the student's own reflection across `Air Navigation`, `Meteorology`, `Air Regulations`, `Flight Procedures`, and `Aircraft Handling`.
+- **Instructor Review & Approval**: Queue filtering (`Pending Review`, `Returned for Changes`, `Approved`, `All`), transcript viewer, official observations/corrections, recommended topic assignment, mandatory return comment validation, and approval sign-off.
+- **Learning Progress & Study Resources**: Category frequency charts, chronological reflection pattern chart, contributing-debrief drill-down, and 15 original study modules with interactive flashcards.
+- **Next-Flight Preparation**: Personalized pre-sortie study plan (`AIRecommendationsPanel`) with clickable supporting approved debrief links, separate student vs instructor vs AI cards, recall questions, and persistent checklist.
+- **Admin Dashboard**: Flying School Coordinator view for monitoring school-wide rosters, reassigning student instructors, and inspecting pending review counts.
 
 ---
 
-## 5. Technology Stack (Confirmed in Source)
+## 3. Technology Stack (Confirmed in Source)
 
-| Layer | Confirmed Implementation |
+| Layer | Implementation |
 | --- | --- |
-| Frontend Framework | React 18 (`react`, `react-dom`) + TypeScript |
-| Build & Dev Tooling | Vite 7 (`vite`, `@vitejs/plugin-react`), local API proxy (`/api` → `127.0.0.1:3001`) |
-| Styling & Icons | Tailwind CSS v4 (`@tailwindcss/vite`) + Lucide Icons (`lucide-react`) |
-| Backend / Serverless API | Vercel Serverless Functions (`api/*.ts`) + local Node HTTP dev server (`server/devServer.ts`) |
-| Shared Persistence | **Supabase Postgres** (`@supabase/supabase-js`, [supabase/schema.sql](supabase/schema.sql)) with automatic idempotent seeding, or local file store (`.data/shared-demo-db.json`), plus offline browser **IndexedDB** (`flight_debrief_ai_db`) |
-| AI Integration | Server-side modular provider (`server/ai/geminiProvider.ts`, default `gemini-3.6-flash` via REST `v1beta` structured JSON schema) + educational guardrails (`server/ai/guardrails.ts`) + rate limiter (`server/rateLimiter.ts`) + rule-based fallback (`src/engine/fallbackRecommendations.ts`) |
-| Voice & Audio | Native Browser Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) & `window.speechSynthesis` ([src/services/speechService.ts](src/services/speechService.ts)) |
-| Testing | Vitest + JSDOM + React Testing Library (`vitest`, `jsdom`, `@testing-library/react`, `@testing-library/jest-dom`) |
-| Hosting / Container | Vercel configuration ([vercel.json](vercel.json)); optional static Nginx container ([Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml)) |
+| Frontend | React 18 (`react`, `react-dom`), TypeScript, Vite 7, Tailwind CSS v4, Lucide Icons |
+| Backend API | Node HTTP dev/container server ([server/devServer.ts](server/devServer.ts)) & Vercel Serverless Functions (`api/*.ts`) |
+| AI Integration | Modular [server/ai/flightDebriefAI.ts](server/ai/flightDebriefAI.ts) & [server/ai/openrouterProvider.ts](server/ai/openrouterProvider.ts) (`POST {OPENROUTER_BASE_URL}/chat/completions`, `Bearer` auth, `HTTP-Referer`, `X-OpenRouter-Title`), plus optional Gemini provider ([server/ai/geminiProvider.ts](server/ai/geminiProvider.ts)) |
+| Safety & Cost Controls | Educational guardrails ([server/ai/guardrails.ts](server/ai/guardrails.ts)), IP rate limiter ([server/rateLimiter.ts](server/rateLimiter.ts)), reflection & approved-debrief caching |
+| Local Fallback Engine | Deterministic NLP & analytics ([src/engine/debriefEngine.ts](src/engine/debriefEngine.ts), [src/engine/analyticsEngine.ts](file:///Volumes/Project%20Files/Personal%20Project%20files/Flight%20Debrief%20AI/src/engine/analyticsEngine.ts), [src/engine/fallbackRecommendations.ts](src/engine/fallbackRecommendations.ts)) |
+| Persistence | Dual backend store ([server/repository.ts](server/repository.ts)): Supabase Postgres ([supabase/schema.sql](supabase/schema.sql)) or local shared JSON (`.data/shared-demo-db.json`), plus browser `IndexedDB` (`flight_debrief_ai_db`) + `localStorage` fallback ([src/storage/db.ts](src/storage/db.ts)) |
+| Voice Input / Output | Browser Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) & `window.speechSynthesis` ([src/services/speechService.ts](src/services/speechService.ts)) |
+| Testing | Vitest, JSDOM, React Testing Library (`tests/`) |
+| Containers | Docker Compose ([docker-compose.yml](docker-compose.yml)): Nginx frontend ([Dockerfile](Dockerfile), [nginx.conf](nginx.conf)) + Node backend ([Dockerfile.api](Dockerfile.api)) |
 
 ---
 
-## 6. Architecture Overview
+## 4. Architecture Interaction
 
-Frontend views communicate through `AppContext` ([src/context/AppContext.tsx](src/context/AppContext.tsx)) and [src/services/apiClient.ts](src/services/apiClient.ts) to `/api/*` endpoints (`/api/health`, `/api/state`, `/api/debriefs`, `/api/students`, `/api/study-progress`, `/api/ai-recommendations`). All secrets (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) remain strictly server-side and are never bundled into `dist/`.
+- **Browser SPA (`src/`)** communicates via [src/services/apiClient.ts](src/services/apiClient.ts) to `/api/*` routes (`/api/health`, `/api/state`, `/api/debriefs`, `/api/debrief-analyze`, `/api/ai-recommendations`, `/api/ai-test`, `/api/students`, `/api/study-progress`).
+- **Server API (`api/` & `server/`)** reads `.env` exclusively on the server (`server/env.ts`), persists shared state to Supabase Postgres or `.data/shared-demo-db.json`, and calls OpenRouter over HTTPS without exposing `OPENROUTER_API_KEY` to browser code or `dist/` bundles.
+- **Offline / No-Key Resilience**: If OpenRouter fails or `OPENROUTER_API_KEY` is omitted, the backend returns deterministic local rule-engine output. If `/api/*` itself is unreachable, the frontend falls back to browser `IndexedDB`.
 
-See [docs/architecture.md](docs/architecture.md) for the full system diagram, database schema, AI contract, guardrail checks, and module breakdown.
-
----
-
-## 7. Installation and Local Setup
-
-### Prerequisites
-
-- **Node.js 20+** and **npm**
-- Modern browser such as **Google Chrome** or **Microsoft Edge** (for Web Speech API testing; manual text fallback works in any modern browser)
-
-### Clone & Install
-
-```bash
-git clone https://github.com/techievarunai-dev/flight-debrief-ai.git
-cd flight-debrief-ai
-npm install
-```
-
-### Environment Variables (`.env`)
-
-Copy [.env.example](.env.example) to `.env` if you want to enable real Gemini recommendations or connect Supabase Postgres locally. **No keys are required to launch the demo** — without `.env`, the local API automatically uses `.data/shared-demo-db.json` and the local rule-based fallback.
-
-```bash
-cp .env.example .env
-```
-
-Server-side variables (never prefix these with `VITE_`):
-
-| Variable | Default / Required | Purpose |
-| --- | --- | --- |
-| `AI_PROVIDER` | `gemini` | Active server AI provider adapter |
-| `AI_MODEL` | `gemini-3.6-flash` | Gemini model ID verified against Google Gemini API docs |
-| `GEMINI_API_KEY` | Optional locally; required for live Gemini | Server-only API key from Google AI Studio |
-| `SUPABASE_URL` | Optional locally; recommended on Vercel | Your Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Optional locally; required with Supabase | Server-only service role key (bypasses RLS strictly on backend) |
-| `AI_RATE_LIMIT_MAX_PER_MIN` | `6` | Per-client-IP 1-minute AI burst limit |
-| `AI_RATE_LIMIT_MAX_PER_DAY` | `60` | Per-client-IP 24-hour AI request quota cap |
-| `LOCAL_API_PORT` | `3001` | Local Node API server port proxied by Vite (`/api`) |
+See [docs/architecture.md](docs/architecture.md) and [docs/features.md](docs/features.md) for detailed diagrams and feature documentation.
 
 ---
 
-## 8. Running Locally & Testing
+## 5. Running with Docker Compose (Recommended)
 
-### Full-Stack Local Development Server
-
-Runs both the local `/api/*` server (`127.0.0.1:3001`) and Vite frontend (`localhost:5173`):
-
-```bash
-npm run dev
-```
-
-Open `http://localhost:5173` in your browser.
-
-### Separate Client / API Commands
-
-```bash
-npm run dev:api      # Local Node HTTP API only (127.0.0.1:3001)
-npm run dev:client   # Vite dev frontend only (localhost:5173)
-```
-
-### Automated Verification
-
-```bash
-npm run lint   # TypeScript check for frontend (tsconfig.json) & server/api (tsconfig.server.json)
-npm test       # Vitest suites: debrief engine, backend API/guardrails/Gemini mocks, and React workflows
-npm run build  # Production frontend bundle (tsc -b && vite build -> dist/)
-```
-
-### Static Docker Preview (Offline Mode)
-
-A static multi-stage [Dockerfile](Dockerfile) + [docker-compose.yml](docker-compose.yml) builds `dist/` and serves it via Nginx on port `8080` (useful for frontend offline mode using IndexedDB + rule fallback, without Node `/api/*` serverless routes):
+A single command builds and starts both the **Node API backend** (`3001`, persisted volume `flight_debrief_data:/app/.data`) and **Nginx frontend** (`8080`, proxying `/api/` to `backend:3001` with health checks):
 
 ```bash
 docker compose up --build
 ```
 
-> **Note:** Docker was not installed in the verification workspace, so `docker compose up --build` has not been executed locally here.
+Then open **`http://localhost:8080`**.
+
+- **No API key required to start**: The dashboard and full student/instructor workflows start immediately without `.env` or `OPENROUTER_API_KEY` using `.data/shared-demo-db.json` and the local rule-engine fallback.
+- To enable live OpenRouter AI inside Docker, create a local `.env` from `.env.example` (or export `OPENROUTER_API_KEY` in your shell) before running `docker compose up --build`. Keys are passed at runtime via environment variables and are never baked into Docker images (`.dockerignore` excludes `.env` and `node_modules`).
+- Stop containers with `docker compose down`.
+
+> **Environment Note:** Docker was not installed in the verification workspace (`docker not found`), so `docker compose up --build` has not been executed locally here and should be verified on a Docker-enabled host.
 
 ---
 
-## 9. Public Deployment (Vercel + Supabase + Gemini)
+## 6. Running Locally Without Docker
 
-This repository includes ready-to-deploy [vercel.json](vercel.json), `api/*.ts` serverless endpoints, [supabase/schema.sql](supabase/schema.sql), and [supabase/seed.sql](supabase/seed.sql).
+### Prerequisites
+- Node.js 20+ and npm
 
-### Step 1: Set Up Supabase Postgres
+### Install & Start
 
-1. Create a free Supabase project at [supabase.com](https://supabase.com).
-2. Open the **SQL Editor** and execute [supabase/schema.sql](supabase/schema.sql) to create tables (`schools`, `instructors`, `students`, `debriefs`, `study_progress`, `ai_recommendations`) with Row Level Security (`ENABLE ROW LEVEL SECURITY`) enabled so direct public `anon` table access is blocked.
-3. Optionally execute [supabase/seed.sql](supabase/seed.sql) (backend startup also runs an idempotent seed automatically on first request if tables are empty).
-4. In **Project Settings → API**, copy your **Project URL** (`SUPABASE_URL`) and **service_role secret key** (`SUPABASE_SERVICE_ROLE_KEY`).
+```bash
+git clone https://github.com/techievarunai-dev/flight-debrief-ai.git
+cd flight-debrief-ai
+npm install
+npm run dev
+```
 
-### Step 2: Obtain a Google Gemini API Key
+Open **`http://localhost:5173`** (Vite proxies `/api` to the local Node server at `http://127.0.0.1:3001`).
 
-1. Generate a free-tier API key in Google AI Studio.
-2. Confirm model `gemini-3.6-flash` (or another active model) is available for your key.
+### Automated Tests & Production Build
 
-### Step 3: Deploy to Vercel
-
-1. Import `techievarunai-dev/flight-debrief-ai` in Vercel (`Framework Preset: Vite`, matching [vercel.json](vercel.json)).
-2. Under **Project Settings → Environment Variables**, add:
-   - `AI_PROVIDER` = `gemini`
-   - `AI_MODEL` = `gemini-3.6-flash`
-   - `GEMINI_API_KEY` = *(your Google AI Studio key)*
-   - `SUPABASE_URL` = *(your Supabase project URL)*
-   - `SUPABASE_SERVICE_ROLE_KEY` = *(your Supabase service_role key)*
-   - `AI_RATE_LIMIT_MAX_PER_MIN` = `6`
-   - `AI_RATE_LIMIT_MAX_PER_DAY` = `60`
-3. Deploy and verify `https://<your-vercel-app>/api/health` shows `"mode": "supabase"`, `"connected": true`, and `"configured": true` (boolean only; keys are never returned).
+```bash
+npm run lint   # TypeScript verification for frontend & server
+npm test       # Vitest unit, API, guardrail, fallback, and React E2E tests
+npm run build  # Production bundle (dist/)
+```
 
 ---
 
-## 10. Demo Accounts (Prototype Simulation)
+## 7. OpenRouter Environment Configuration
 
-Switch roles via the top header **Role Switcher** (`Student` | `Instructor` | `Flying School Admin`) and switch active sample profiles via **Settings** or the header dropdown:
+Copy `.env.example` to `.env` for local AI configuration (never commit `.env` or prefix keys with `VITE_`):
+
+```bash
+cp .env.example .env
+```
+
+Key server-side variables in [`.env.example`](.env.example):
+
+```env
+AI_PROVIDER=openrouter
+OPENROUTER_API_KEY=
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_MODEL=openrouter/free
+OPENROUTER_SITE_URL=http://localhost:5173
+OPENROUTER_APP_NAME=Flight Debrief AI
+```
+
+- `OPENROUTER_API_KEY` is **optional** to launch and explore the entire application; without it, local rule-based debriefing and fallback recommendations remain active.
+- If a configured `:free` slug (such as `inclusionai/ling-3.2-flash:free`) returns an upstream `404` unavailable error, `FlightDebriefAI` reports the actual provider error and activates the local rule fallback rather than silently switching models.
+
+---
+
+## 8. Demo Accounts (Fictional Sample Data)
+
+Switch roles in the sticky header (`Student` | `Instructor` | `Flying School Admin`):
 
 - **Sample Students** (*Skyward Sample Flying Academy (Demo)*):
-  - `Aarav Sharma` (`STD-104`) — Cross-Country Navigation Phase (default, 6 sample debriefs spanning Approved, Pending Review, Returned for Changes, and Draft)
+  - `Aarav Sharma` (`STD-104`) — Cross-Country Navigation Phase
   - `Priya Nair` (`STD-108`) — Circuit Consolidation & Crosswind Phase
   - `Karthik Reddy` (`STD-112`) — Upper-Air Handling & Forced Landings
 - **Sample Instructors**:
-  - `Capt. Vikram Malhotra` — Senior Flight Instructor (Sample)
-  - `Capt. Ananya Deshmukh` — Flight Instructor (Sample)
-  - `Capt. Rajesh Kulkarni` — Flight Instructor (Sample)
-- **Flying School Admin**: Prototype coordinator simulation for viewing academy rosters, reassigning instructors, and checking shared backend/AI diagnostics.
-
-> **Prototype Authentication Notice:** Role switching and sample profiles are UI demo selectors so judges can test multi-role review flows without signup friction—they do **not** provide multi-tenant login authentication.
+  - `Capt. Vikram Malhotra`, `Capt. Ananya Deshmukh`, `Capt. Rajesh Kulkarni`
+- **Flying School Admin**: Sample academy coordinator view for roster and instructor-assignment management.
 
 ---
 
-## 11. Known Limitations
+## 9. Screenshots
 
-- **Deployment Accounts**: `vercel` and `supabase` CLIs / account tokens were not configured in the local build environment, so cloud provisioning requires connecting your own Vercel, Supabase, and Google AI Studio accounts as documented above.
-- **Browser Speech Variability**: Web Speech `SpeechRecognition` and `SpeechSynthesis` quality for English, Hindi, Tamil, and Telugu vary by OS/browser; manual text input works everywhere.
-- **Educational Demo Scope**: All student/instructor identities, aircraft registrations (`VT-FDA`, etc.), and study flashcards are fictional sample data.
-- **Screenshots Pending**: Genuine browser screenshots have not been committed to `docs/screenshots/` yet ([docs/screenshots/README.md](docs/screenshots/README.md)).
+Screenshot placement and capture notes are maintained in [docs/screenshots/README.md](docs/screenshots/README.md). Genuine browser captures were not generated in this environment because Chrome DevTools remote debugging was unavailable.
 
 ---
 
-## 12. Safety and Educational-Use Disclaimer
+## 10. Safety Disclaimer & Limitations
 
-> Flight Debrief AI is strictly for educational post-flight reflection and study preparation. It does not provide operational flight instructions, flight-safety decisions, aircraft defect diagnosis, maintenance approval, airworthiness determinations, or pilot readiness/certification sign-offs. Always follow your qualified flight instructor and approved aircraft/training manuals.
+> **Educational-Use Disclaimer:** Flight Debrief AI is strictly an educational post-flight reflection and study-preparation tool. It does **not** provide real-time cockpit instructions, flight-safety decisions, aircraft defect diagnosis, maintenance/airworthiness assessments, or pilot competency certification, and it never replaces qualified flight instructors or approved aviation manuals.
+
+### Current Limitations
+- **Role Simulation Only**: Header role/profile switching is a demonstration selector rather than multi-tenant OAuth authentication.
+- **Browser Voice Compatibility**: `SpeechRecognition` and `SpeechSynthesis` quality for Indian regional languages depends on browser/OS speech packs; editable text fallback is always available.
+- **Client-Local Fallback Storage**: When running purely offline without `/api/*`, data persists only in the current browser's `IndexedDB`.
+- **Docker & Screenshots Uncaptured Here**: `docker` and Chrome DevTools remote debugging were unavailable in the workspace environment.
 
 ---
 
-## 13. License
+## 11. License
 
 Licensed under the [MIT License](LICENSE).

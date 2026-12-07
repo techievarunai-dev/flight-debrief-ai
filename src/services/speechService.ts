@@ -90,7 +90,30 @@ export function formatRecognitionError(errorCode: string, language: SupportedLan
   }
 }
 
-export function speakText(params: {
+let activeAudio: HTMLAudioElement | null = null;
+let activeTtsController: AbortController | null = null;
+let activePlaybackSeq = 0;
+let configuredTtsMode: 'elevenlabs' | 'browser' = 'browser';
+const clientAudioCache = new Map<string, string>();
+const MAX_CLIENT_AUDIO_CACHE = 30;
+const MAX_SERVER_TTS_CHARS = 300;
+
+export function setConfiguredTtsMode(mode: 'elevenlabs' | 'browser'): void {
+  configuredTtsMode = mode;
+}
+
+export function clearTtsClientCacheForTests(): void {
+  for (const url of clientAudioCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore in non-DOM test environments
+    }
+  }
+  clientAudioCache.clear();
+}
+
+function speakWithBrowserSynthesis(params: {
   text: string;
   language: SupportedLanguage;
   rate?: number;
@@ -129,7 +152,154 @@ export function speakText(params: {
   }
 }
 
+async function playElevenLabsOrFallback(
+  seq: number,
+  params: {
+    text: string;
+    language: SupportedLanguage;
+    rate?: number;
+    onStart?: () => void;
+    onEnd?: () => void;
+    onError?: (reason: string) => void;
+  }
+): Promise<void> {
+  const { text, language, rate = 1.0, onStart, onEnd, onError } = params;
+  const trimmed = text.trim();
+
+  if (typeof window === 'undefined' || typeof Audio === 'undefined' || typeof fetch !== 'function') {
+    if (seq === activePlaybackSeq) {
+      speakWithBrowserSynthesis(params);
+    }
+    return;
+  }
+
+  const cacheKey = trimmed;
+  let objectUrl = clientAudioCache.get(cacheKey);
+
+  if (!objectUrl) {
+    const controller = new AbortController();
+    activeTtsController = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: trimmed, language }),
+        signal: controller.signal,
+      });
+
+      if (seq !== activePlaybackSeq) return;
+      if (!res.ok) {
+        speakWithBrowserSynthesis(params);
+        return;
+      }
+
+      const blob = await res.blob();
+      if (seq !== activePlaybackSeq) return;
+      if (!blob || blob.size === 0) {
+        speakWithBrowserSynthesis(params);
+        return;
+      }
+
+      objectUrl = URL.createObjectURL(blob);
+      if (clientAudioCache.size >= MAX_CLIENT_AUDIO_CACHE) {
+        const oldestKey = clientAudioCache.keys().next().value;
+        if (oldestKey) {
+          const oldUrl = clientAudioCache.get(oldestKey);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          clientAudioCache.delete(oldestKey);
+        }
+      }
+      clientAudioCache.set(cacheKey, objectUrl);
+    } catch {
+      if (seq === activePlaybackSeq) {
+        speakWithBrowserSynthesis(params);
+      }
+      return;
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (activeTtsController === controller) {
+        activeTtsController = null;
+      }
+    }
+  }
+
+  if (seq !== activePlaybackSeq) return;
+
+  try {
+    const audio = new Audio(objectUrl);
+    audio.playbackRate = Math.min(1.5, Math.max(0.7, rate));
+    activeAudio = audio;
+
+    audio.onplay = () => {
+      if (seq === activePlaybackSeq) onStart?.();
+    };
+    audio.onended = () => {
+      if (activeAudio === audio) activeAudio = null;
+      if (seq === activePlaybackSeq) onEnd?.();
+    };
+    audio.onerror = () => {
+      if (activeAudio === audio) activeAudio = null;
+      if (seq === activePlaybackSeq) {
+        speakWithBrowserSynthesis({ text, language, rate, onStart, onEnd, onError });
+      }
+    };
+
+    await audio.play();
+  } catch {
+    if (activeAudio) activeAudio = null;
+    if (seq === activePlaybackSeq) {
+      speakWithBrowserSynthesis(params);
+    }
+  }
+}
+
+export function speakText(params: {
+  text: string;
+  language: SupportedLanguage;
+  rate?: number;
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: (reason: string) => void;
+}): boolean {
+  if (!params.text.trim()) {
+    params.onError?.('Speech synthesis is unavailable in this browser.');
+    return false;
+  }
+  if (typeof Audio === 'undefined' && !isSpeechSynthesisSupported()) {
+    params.onError?.('Speech synthesis is unavailable in this browser.');
+    return false;
+  }
+
+  stopSpeaking();
+  const seq = ++activePlaybackSeq;
+  if (configuredTtsMode === 'browser' || params.text.trim().length > MAX_SERVER_TTS_CHARS) {
+    return speakWithBrowserSynthesis(params);
+  }
+  void playElevenLabsOrFallback(seq, params);
+  return true;
+}
+
 export function stopSpeaking(): void {
+  activePlaybackSeq += 1;
+  if (activeTtsController) {
+    try {
+      activeTtsController.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    activeTtsController = null;
+  }
+  if (activeAudio) {
+    try {
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch {
+      // Ignore HTML5 audio stop errors
+    }
+    activeAudio = null;
+  }
   if (isSpeechSynthesisSupported()) {
     try {
       window.speechSynthesis.cancel();

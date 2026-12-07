@@ -51,18 +51,20 @@ export const InstructorReviewView: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
 
   const reviewableDebriefs = useMemo(() => {
-    return debriefs.filter((d) => {
-      if (d.status === 'DRAFT') return false;
-      if (
-        settings.activeRole === 'INSTRUCTOR' &&
-        onlyMyQueue &&
-        d.instructorId !== activeInstructor?.id
-      ) {
-        return false;
-      }
-      if (filter !== 'ALL' && d.status !== filter) return false;
-      return true;
-    });
+    return debriefs
+      .filter((d) => {
+        if (d.status === 'DRAFT') return false;
+        if (
+          settings.activeRole === 'INSTRUCTOR' &&
+          onlyMyQueue &&
+          d.instructorId !== activeInstructor?.id
+        ) {
+          return false;
+        }
+        if (filter !== 'ALL' && d.status !== filter) return false;
+        return true;
+      })
+      .sort((a, b) => (b.safetyFlagged ? 1 : 0) - (a.safetyFlagged ? 1 : 0));
   }, [activeInstructor?.id, debriefs, filter, onlyMyQueue, settings.activeRole]);
 
   const selectedDebrief: FlightDebrief | undefined = useMemo(() => {

@@ -42,8 +42,11 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
     fireEvent.change(screen.getByLabelText(/Exercise or Manoeuvre Practised/i), {
       target: { value: 'QA Test Crosswind Circuit' },
     });
-    fireEvent.change(screen.getByLabelText(/Aircraft Type or Registration/i), {
-      target: { value: 'Cessna 172S (VT-QAT)' },
+    fireEvent.change(screen.getByLabelText(/Aircraft Type/i), {
+      target: { value: 'Cessna 172S' },
+    });
+    fireEvent.change(screen.getByLabelText(/Aircraft Registration/i), {
+      target: { value: 'VT-QAT' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Begin Flight Debrief/i }));
 
@@ -174,7 +177,7 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
       screen.getAllByText(/Stabilized Approach, Roundout & Landing Flare/i).length
     ).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByRole('button', { name: /^Next-Flight Prep$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /^Next-Flight Prep$/i })[0]);
     await screen.findByText(/Previous Instructor Comments/i);
     expect(
       screen.getAllByText(/Good reflection and clear approach-speed correction note\./i).length
@@ -268,7 +271,7 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
     await screen.findByText(/Revision Answer/i);
 
     // Next-Flight Prep checklist addition
-    fireEvent.click(screen.getByRole('button', { name: /^Next-Flight Prep$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /^Next-Flight Prep$/i })[0]);
     await screen.findByText(/Next-Flight Preparation Plan/i);
     fireEvent.change(screen.getByLabelText(/Add preparation checklist item/i), {
       target: { value: 'Verify airfield METAR prior to pre-flight brief' },
@@ -435,11 +438,11 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
     render(<App />);
     await screen.findByText(/Welcome back, Aarav Sharma/i);
 
-    expect(screen.getByText(/Local Rule-Based Fallback/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Local Rule-Based Fallback/i).length).toBeGreaterThanOrEqual(1);
 
-    // Regenerate triggers client-side rule fallback without crashing
+    // Explicit Generate triggers client-side rule fallback without crashing
     fireEvent.click(
-      screen.getByRole('button', { name: /Regenerate Study Recommendations/i })
+      screen.getByRole('button', { name: /Generate AI Recommendations/i })
     );
     await screen.findByText(/Local Rule-Based Fallback/i);
     expect(
@@ -559,5 +562,298 @@ describe('Flight Debrief AI — End-to-End Application Workflows', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ask Study Focus/i }));
 
     await screen.findByText(/Educational Scope Guardrail:/i);
+  });
+
+  it('generates OpenRouter AI recommendations explicitly in Next-Flight Prep and distinguishes timeout fallback states', async () => {
+    const { createSeedSnapshot } = await import('../src/data/seedData');
+    const seed = createSeedSnapshot();
+
+    const openRouterRec = {
+      student_id: 'stu-1',
+      source: 'openrouter' as const,
+      provider: 'openrouter',
+      model: 'inclusionai/ling-3.2-flash:free',
+      generated_at: '2026-11-29T13:00:00.000Z',
+      based_on_debrief_ids: ['deb-101', 'deb-102'],
+      fingerprint: 'deb-101@2026-11-12T13:10:00.000Z|deb-102@2026-11-17T11:30:00.000Z',
+      summary:
+        'OpenRouter educational synthesis highlights wind drift corrections on leg 2 and crosswind flare alignment.',
+      recurring_topics: ['Dead Reckoning & Wind Drift Triangle', 'Crosswind Landings'],
+      student_reported_difficulties: ['In-flight ETA calculation drift under cruise workload'],
+      instructor_confirmed_observations: [
+        'Capt. Vikram Malhotra (deb-101): Apply track error plus closing angle.',
+      ],
+      recommended_revision_topics: [
+        {
+          topic_id: 'nav-dead-reckoning',
+          title: 'Dead Reckoning & Wind Drift Triangle',
+          category: 'Air Navigation' as const,
+          reason: 'Supported by instructor-approved debrief deb-101.',
+          short_summary: 'Review 1-in-60 corrections and mark 10-minute drift lines pre-flight.',
+          study_priority: 'High' as const,
+          flashcards: [
+            {
+              front: 'What two angles form a full heading correction?',
+              back: 'Track error angle plus closing angle.',
+            },
+          ],
+        },
+      ],
+      supporting_debrief_ids: ['deb-101', 'deb-102'],
+      suggested_recall_questions: ['How should ETA updates be structured at checkpoints?'],
+      confidence_or_evidence_notes:
+        'Educational guidance grounded in approved debriefs only.',
+    };
+
+    let postAttempt = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            database: { mode: 'local-file', connected: true },
+            ai: {
+              provider: 'openrouter',
+              model: 'inclusionai/ling-3.2-flash:free',
+              configured: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/state')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'local-file',
+            students: seed.students,
+            instructors: seed.instructors,
+            debriefs: seed.debriefs,
+            studyProgress: seed.studyProgress,
+            aiRecommendations: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/ai-recommendations') && init?.method === 'POST') {
+        postAttempt += 1;
+        if (postAttempt === 1) {
+          return new Response(JSON.stringify({ recommendation: openRouterRec }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            recommendation: {
+              ...openRouterRec,
+              source: 'fallback',
+              provider: 'local-rule-engine',
+              model: 'rule-engine-v1',
+              status_reason:
+                'OpenRouter API timed out after 25s. Returned local rule-based fallback instead.',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Next-Flight Prep$/i })[0]);
+    await screen.findByText(/Next-Flight Preparation Plan/i);
+
+    // Before clicking Generate, honest Local Rule-Based Fallback badge is displayed
+    expect(screen.getAllByText(/Local Rule-Based Fallback/i).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Generate AI Recommendations$/i }));
+
+    await screen.findByText(/AI-Generated \(inclusionai\/ling-3\.2-flash:free\)/i);
+    expect(screen.getByText(/Provider:\s*OpenRouter/i)).toBeInTheDocument();
+    expect(screen.getByText(/AI Analysis Complete:/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Student Reflection/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Instructor Review/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/AI Suggestion/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/How should ETA updates be structured at checkpoints\?/i)).toBeInTheDocument();
+
+    // Second click simulates timeout -> clearly displays timeout fallback, never as AI-generated
+    fireEvent.click(screen.getByRole('button', { name: /Regenerate AI Recommendations/i }));
+    await screen.findByText(/AI Request Timeout — Rule Fallback Active:/i);
+    expect(screen.getAllByText(/Local Rule-Based Fallback/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('executes complete VOR TO/FROM OpenRouter debrief -> Instructor approval -> History & Learning Progress -> Persistence -> Settings AI Connection Test', async () => {
+    const { createSeedSnapshot } = await import('../src/data/seedData');
+    let serverState = createSeedSnapshot();
+
+    const vorAiAnalysis = {
+      source: 'openrouter' as const,
+      provider: 'openrouter',
+      model: 'openrouter/free',
+      generatedAt: '2026-11-29T14:00:00.000Z',
+      fingerprint: 'vor-test-fp',
+      statusLabel: 'AI analysis completed' as const,
+      structured: {
+        summary: 'Student reflected on VOR TO/FROM indication confusion during inbound radial setup.',
+        student_reflection: {
+          what_went_well: ['Tuned and identified VOR frequency cleanly'],
+          reported_difficulties: ['Difficulty understanding VOR TO/FROM indications'],
+          student_questions: ['How does OBS selection affect TO/FROM display?'],
+        },
+        learning_gaps: [
+          {
+            topic: 'Air Navigation',
+            difficulty: 'Distinguishing TO vs FROM flag orientation when dialing OBS.',
+            evidence: 'Student reported difficulty understanding VOR TO/FROM indications.',
+            confidence: 'medium' as const,
+          },
+        ],
+        recommendations: [
+          {
+            topic: 'VOR Orientation & OBS Selection',
+            revision_action: 'Draw TO vs FROM quadrants relative to aircraft position.',
+            reason: 'Prevents reverse-sensing setup before inbound intercept.',
+            study_activity: 'Practise 5 ground OBS problems.',
+            self_assessment_question: 'Which flag shows when OBS equals the radial you are on?',
+          },
+        ],
+        next_flight_preparation: {
+          revision_topics: ['VOR Radial Orientation & Intercepts'],
+          revision_notes: ['Select inbound course in top index window for normal CDI sensing.'],
+          recall_questions: ['What happens at station passage to the TO/FROM flag?'],
+          instructor_discussion_points: ['Review TO/FROM flip rules during pre-flight brief.'],
+        },
+        safety_notice: 'Educational study guidance only; confirm procedures with your instructor.',
+      },
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/health')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            database: { mode: 'local-file', connected: true },
+            ai: { provider: 'openrouter', model: 'openrouter/free', configured: true },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/state')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'local-file',
+            students: serverState.students,
+            instructors: serverState.instructors,
+            debriefs: serverState.debriefs,
+            studyProgress: serverState.studyProgress,
+            aiRecommendations: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/debrief-analyze')) {
+        return new Response(JSON.stringify({ analysis: vorAiAnalysis }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/debriefs') && init?.method === 'POST') {
+        const { debrief } = JSON.parse(String(init.body || '{}')) as { debrief: typeof serverState.debriefs[number] };
+        const idx = serverState.debriefs.findIndex((d) => d.id === debrief.id);
+        if (idx >= 0) serverState.debriefs[idx] = debrief;
+        else serverState.debriefs.unshift(debrief);
+        return new Response(JSON.stringify({ debrief }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/ai-test')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            provider: 'openrouter',
+            model: 'openrouter/free',
+            configured: true,
+            mode: 'openrouter',
+            responseTimeMs: 420,
+            message: 'OpenRouter connection verified.',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const { unmount } = render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    // TEST 1 & 2: Student enters VOR TO/FROM reflection in New Debrief
+    fireEvent.click(screen.getByRole('button', { name: /Start Flight Debrief/i }));
+    await screen.findByText(/Pre-Debrief Sortie Details/i);
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\., Circuits & Crosswind/i), {
+      target: { value: 'VOR TO/FROM OpenRouter E2E' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Begin Flight Debrief/i }));
+    await screen.findByText(/Debrief Conversation History/i);
+
+    fireEvent.change(screen.getByLabelText(/Your Reflection/i), {
+      target: {
+        value: 'My frequency tuning went well, but I had difficulty understanding VOR TO/FROM indications.',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Response/i }));
+    await screen.findAllByText(/difficulty understanding VOR TO\/FROM indications/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /End Debrief & Generate Report/i }));
+
+    // Verify AI analysis completed & clearly badged
+    await screen.findByText(/AI analysis completed/i);
+    expect(screen.getAllByText(/AI-Generated Educational Suggestion/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Distinguishing TO vs FROM flag orientation when dialing OBS\./i)).toBeInTheDocument();
+
+    // TEST 3: Submit to Instructor
+    fireEvent.click(screen.getByRole('button', { name: /Submit to Instructor/i }));
+    await screen.findAllByText(/VOR TO\/FROM OpenRouter E2E/i);
+
+    // TEST 4 & 5: Instructor sees submitted debrief with AI analysis & approves it
+    const roleGroup = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroup).getByRole('button', { name: /^Instructor$/i }));
+    const instItems = await screen.findAllByText(/VOR TO\/FROM OpenRouter E2E/i);
+    fireEvent.click(instItems[0]);
+
+    await screen.findByText(/AI analysis completed/i);
+    fireEvent.change(screen.getByLabelText(/Instructor Observations/i), {
+      target: { value: 'Instructor confirmed: practise OBS radial sketching before next sortie.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Approve Debrief/i }));
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+
+    // TEST 6 & 7: Student views approved report in History & Learning Progress
+    const roleGroupBack = screen.getByRole('group', { name: /Prototype Role Switcher/i });
+    fireEvent.click(within(roleGroupBack).getByRole('button', { name: /^Student$/i }));
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    const histItems = await screen.findAllByText(/VOR TO\/FROM OpenRouter E2E/i);
+    fireEvent.click(histItems[0]);
+    await screen.findByText(/Instructor-Approved Final Debrief Report/i);
+
+    // Settings Test AI Connection button
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/i }));
+    await screen.findByRole('button', { name: /Test AI Connection/i });
+    fireEvent.click(screen.getByRole('button', { name: /Test AI Connection/i }));
+    await screen.findByText(/Connection Status: Connected \(AI Active\)/i);
+    expect(screen.getByText(/420 ms/i)).toBeInTheDocument();
+
+    // TEST 9: Refresh / Remount persists approved record
+    unmount();
+    render(<App />);
+    await screen.findByText(/Welcome back, Aarav Sharma/i);
+    fireEvent.click(screen.getByRole('button', { name: /^Flight History$/i }));
+    expect((await screen.findAllByText(/VOR TO\/FROM OpenRouter E2E/i)).length).toBeGreaterThanOrEqual(1);
   });
 });
